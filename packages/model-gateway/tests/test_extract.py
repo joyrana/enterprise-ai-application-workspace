@@ -57,3 +57,9 @@ def test_empty_response() -> None:
 
 def test_strip_reasoning_keeps_answer() -> None:
     assert strip_reasoning("<think>x</think> answer") == "answer"
+
+
+def test_nul_escapes_are_refused_but_escaped_backslashes_are_not() -> None:
+    with pytest.raises(ExtractionError, match="NUL"):
+        extract_json_object('{"a": "x\\u0000y"}')
+    assert extract_json_object('{"a": "x\\\\u0000y"}') == {"a": "x\\u0000y"}

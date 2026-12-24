@@ -10,7 +10,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from appspec import ApplicationSpec, SpecSummary, ValidationIssue
 from codegen_react import FileDiff
@@ -27,7 +27,39 @@ class ApiModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class ProjectCreate(ApiModel):
+def _find_nul(value: Any, path: str = "") -> str | None:
+    if isinstance(value, str):
+        return path or "/" if "\x00" in value else None
+    if isinstance(value, dict):
+        for key, item in value.items():
+            found = "/" if isinstance(key, str) and "\x00" in key else _find_nul(item, f"{path}/{key}")
+            if found is not None:
+                return found
+    if isinstance(value, list):
+        for index, item in enumerate(value):
+            found = _find_nul(item, f"{path}/{index}")
+            if found is not None:
+                return found
+    return None
+
+
+class RequestModel(ApiModel):
+    """A request body. PostgreSQL text cannot hold NUL characters, so they are refused here (422)."""
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_nul(cls, data: Any) -> Any:
+        found = _find_nul(data)
+        if found is not None:
+            raise ValueError(f"NUL characters are not allowed (at {found})")
+        return data
+
+
+#: Revisions are PostgreSQL integers; a larger number is a client error, not a missing revision.
+MAX_REVISION = 2_147_483_647
+
+
+class ProjectCreate(RequestModel):
     name: Name
     description: Description | None = None
 
@@ -47,7 +79,7 @@ class ProjectPage(ApiModel):
     next_cursor: str | None = Field(description="Opaque cursor for the next page; null when there are no more.")
 
 
-class SpecUpdate(ApiModel):
+class SpecUpdate(RequestModel):
     spec: ApplicationSpec
     change_summary: ChangeSummary | None = None
 
@@ -120,7 +152,7 @@ class AiStatus(ApiModel):
     )
 
 
-class RunCreate(ApiModel):
+class RunCreate(RequestModel):
     message: Description8k
     skill_id: str | None = Field(
         default=None,
@@ -154,7 +186,7 @@ class RunRouting(ApiModel):
     total_tokens: int
 
 
-class SafetyScanRequest(ApiModel):
+class SafetyScanRequest(RequestModel):
     text: Description8k
 
 
@@ -241,7 +273,7 @@ class ProposalDecision(ApiModel):
     decision: Decision
 
 
-class ApplyRunRequest(ApiModel):
+class ApplyRunRequest(RequestModel):
     decisions: list[ProposalDecision] = Field(min_length=1, max_length=200)
     change_summary: ChangeSummary | None = None
 
@@ -272,7 +304,7 @@ class WorkflowDefinitionList(ApiModel):
     items: list[WorkflowDefinitionOut]
 
 
-class WorkflowCreate(ApiModel):
+class WorkflowCreate(RequestModel):
     definition_id: str = Field(max_length=64)
     message: Description8k
 
@@ -488,7 +520,7 @@ class OrgPolicyOut(ApiModel):
     updated_at: datetime | None
 
 
-class OrgPolicyUpdate(ApiModel):
+class OrgPolicyUpdate(RequestModel):
     policy: PolicySet
 
 
@@ -505,5 +537,5 @@ class OrgThemesOut(ApiModel):
     themes: BrandThemeSet
 
 
-class OrgThemesUpdate(ApiModel):
+class OrgThemesUpdate(RequestModel):
     themes: BrandThemeSet

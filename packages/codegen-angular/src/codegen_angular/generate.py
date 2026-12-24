@@ -21,7 +21,15 @@ from appspec import ApplicationSpec
 from appspec.model import FieldType
 from codegen_react import MANIFEST, GeneratedProject, GenerationBlocked, GenerationError, package_name, pascal
 from codegen_react.generate import design_system_label
-from design_system import BrandTheme, DesignSystemContract, UiDocument, brand_ramp, derive_document, validate_document
+from design_system import (
+    BrandTheme,
+    DesignSystemContract,
+    UiDocument,
+    brand_ramp,
+    derive_document,
+    unenforced_sections,
+    validate_document,
+)
 from design_system.ir import (
     Action,
     Form,
@@ -1087,7 +1095,7 @@ def generate_project(
     files["src/app/forms.ts"] = header + "\n" + FORMS_TS
     files["src/app/data/store.ts"] = header + "\n" + STORE_TS
     files["src/app/data/entities.ts"] = entities_ts(spec, header)
-    warnings = [i for i in issues if i.severity == "warning"]
+    warnings = [*unenforced_sections(spec), *(i for i in issues if i.severity == "warning")]
     registered: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for index, screen in enumerate(document.screens):

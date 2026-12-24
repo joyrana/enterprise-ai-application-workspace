@@ -21,6 +21,7 @@ from build_runner import SandboxLimits
 from . import builds
 from .config import Settings
 from .db import Database
+from .logs import configure_logging
 
 log = logging.getLogger("workspace_api.build_worker")
 
@@ -32,9 +33,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", default=os.environ.get("BUILD_RUNNER_IMAGE", "workspace-build-runner:local"))
     parser.add_argument("--timeout", type=float, default=300.0, help="per-build wall-clock limit in seconds")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+    settings = Settings.from_env()
+    configure_logging(settings.log_level)
 
-    db = Database(Settings.from_env().database_url)
+    db = Database(settings.database_url)
     limits = SandboxLimits(timeout_s=args.timeout)
     try:
         while True:

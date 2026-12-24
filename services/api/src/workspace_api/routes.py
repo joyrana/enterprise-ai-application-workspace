@@ -20,6 +20,7 @@ from .ai import ModelRuntime
 from .auth import CurrentPrincipal
 from .errors import Problem
 from .schemas import (
+    MAX_REVISION,
     AiStatus,
     ApplyRunRequest,
     ApplyRunResult,
@@ -222,7 +223,7 @@ def list_revisions(
 )
 def get_revision(
     project_id: ProjectId,
-    revision: Annotated[int, Path(ge=1)],
+    revision: Annotated[int, Path(ge=1, le=MAX_REVISION)],
     principal: CurrentPrincipal,
     session: DbSession,
     response: Response,
@@ -330,6 +331,9 @@ def start_run(
     run, created = runs.create_run(session, principal, project_id, body, idempotency_key, runtime, registry)
     response.headers["Location"] = f"/api/v1/projects/{project_id}/runs/{run.id}"
     if created and runtime is not None:
+        # Background tasks run before request dependencies are torn down, so give the request's
+        # connection back now instead of holding it for the whole run.
+        session.close()
         background.add_task(runs.execute_run, request.app.state.db, run.id, runtime, registry)
     else:
         response.status_code = status.HTTP_200_OK
@@ -381,20 +385,22 @@ def apply_project_run(
     runtime = _runtime(request)
     registry = _registry(request)
     result, next_runs = runs.apply_run(session, principal, project_id, run_id, if_match, body, runtime, registry)
-    _schedule(request, background, next_runs, runtime, registry)
+    _schedule(request, session, background, next_runs, runtime, registry)
     response.headers["ETag"] = service.etag(result.revision.revision)
     return result
 
 
 def _schedule(
     request: Request,
+    session: Session,
     background: BackgroundTasks,
     run_ids: list[uuid.UUID],
     runtime: ModelRuntime | None,
     registry: SkillRegistry,
 ) -> None:
-    if runtime is None:
+    if runtime is None or not run_ids:
         return
+    session.close()  # see start_run: do not hold the request's connection during the run
     for run_id in run_ids:
         background.add_task(runs.execute_run, request.app.state.db, run_id, runtime, registry)
 
@@ -446,7 +452,7 @@ def start_project_workflow(
     response.headers["Location"] = f"/api/v1/projects/{project_id}/workflows/{wf.id}"
     if not created:
         response.status_code = status.HTTP_200_OK
-    _schedule(request, background, next_runs, runtime, registry)
+    _schedule(request, session, background, next_runs, runtime, registry)
     return wf
 
 
@@ -492,7 +498,7 @@ def resume_project_workflow(
     runtime = _runtime(request)
     registry = _registry(request)
     wf, next_runs = workflows.resume_workflow(session, principal, project_id, workflow_id, runtime, registry)
-    _schedule(request, background, next_runs, runtime, registry)
+    _schedule(request, session, background, next_runs, runtime, registry)
     return wf
 
 
@@ -544,14 +550,18 @@ def get_project_ui(
     project_id: ProjectId,
     principal: CurrentPrincipal,
     session: DbSession,
-    revision: Annotated[int | None, Query(ge=1, description="Spec revision; defaults to the current one.")] = None,
+    revision: Annotated[
+        int | None, Query(ge=1, le=MAX_REVISION, description="Spec revision; defaults to the current one.")
+    ] = None,
 ) -> UiPreview:
     return ui.preview(session, principal, project_id, revision)
 
 
 # --------------------------------------------------------------------------- generated code
 
-Revision = Annotated[int | None, Query(ge=1, description="Spec revision; defaults to the current one.")]
+Revision = Annotated[
+    int | None, Query(ge=1, le=MAX_REVISION, description="Spec revision; defaults to the current one.")
+]
 
 
 @api.get(
@@ -592,8 +602,10 @@ def get_project_code_diff(
     project_id: ProjectId,
     principal: CurrentPrincipal,
     session: DbSession,
-    base: Annotated[int, Query(ge=1, alias="from", description="Older spec revision.")],
-    head: Annotated[int | None, Query(ge=1, alias="to", description="Newer revision; defaults to current.")] = None,
+    base: Annotated[int, Query(ge=1, le=MAX_REVISION, alias="from", description="Older spec revision.")],
+    head: Annotated[
+        int | None, Query(ge=1, le=MAX_REVISION, alias="to", description="Newer revision; defaults to current.")
+    ] = None,
 ) -> CodeDiff:
     return code.diff(session, principal, project_id, base, head)
 
@@ -638,7 +650,9 @@ async def upgrade_project_code(
     project_id: ProjectId,
     principal: CurrentPrincipal,
     session: DbSession,
-    target: Annotated[int | None, Query(ge=1, alias="to", description="Target revision; defaults to current.")] = None,
+    target: Annotated[
+        int | None, Query(ge=1, le=MAX_REVISION, alias="to", description="Target revision; defaults to current.")
+    ] = None,
 ) -> UpgradeResult:
     data = await request.body()
     return await run_in_threadpool(upgrade.run, session, principal, project_id, data, target)

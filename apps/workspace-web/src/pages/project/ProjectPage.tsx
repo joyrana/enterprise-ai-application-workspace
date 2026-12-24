@@ -1,5 +1,5 @@
 import { Badge, Body1, Caption1, Spinner, Tab, TabList, Title2, makeStyles, tokens } from "@fluentui/react-components";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, type SpecRevision } from "../../api/client";
 import { ProblemMessage } from "../../components/ProblemMessage";
@@ -11,7 +11,7 @@ import { DiscoveryTab } from "./DiscoveryTab";
 import { HistoryTab } from "./HistoryTab";
 import { OverviewTab } from "./OverviewTab";
 import { ScreensTab } from "./ScreensTab";
-import { SpecEditorTab } from "./SpecEditorTab";
+import { SpecEditorTab, type SpecDraft } from "./SpecEditorTab";
 
 const TABS = [
   { id: "overview", label: "Overview" },
@@ -49,6 +49,18 @@ export function ProjectPage() {
   const selected: TabId = TABS.some((t) => t.id === tab) ? (tab as TabId) : "overview";
   const { state, reload, setData } = useAsync<Current>((signal) => api.getSpec(projectId, signal), projectId);
   const [historyKey, setHistoryKey] = useState(0);
+  const [draft, setDraft] = useState<SpecDraft | null>(null);
+  const hasDraft = draft !== null;
+
+  useEffect(() => setDraft(null), [projectId]);
+
+  // The browser asks before closing or reloading the page while there are unsaved edits.
+  useEffect(() => {
+    if (!hasDraft) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [hasDraft]);
 
   const onSaved = useCallback(
     (next: Current) => {
@@ -107,7 +119,12 @@ export function ProjectPage() {
             revision={revision}
             etag={etag}
             onSaved={onSaved}
-            onReload={reload}
+            onReload={() => {
+              setDraft(null);
+              reload();
+            }}
+            draft={draft}
+            onDraftChange={setDraft}
           />
         )}
         {selected === "screens" && <ScreensTab projectId={projectId} revision={revision.revision} />}

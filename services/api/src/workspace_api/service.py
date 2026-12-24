@@ -44,6 +44,7 @@ from .errors import (
     SpecInvalid,
 )
 from .schemas import (
+    MAX_REVISION,
     AuditEventOut,
     AuditPage,
     ProjectCreate,
@@ -93,6 +94,14 @@ def _decode_cursor(cursor: str) -> dict[str, Any]:
     if not isinstance(data, dict):
         raise InvalidRequest("Malformed pagination cursor.")
     return data
+
+
+def _cursor_position(cursor: str) -> int:
+    """The integer key of a keyset cursor, within the range of a PostgreSQL ``integer``."""
+    before = _decode_cursor(cursor).get("before")
+    if type(before) is not int or not 0 <= before <= MAX_REVISION:
+        raise InvalidRequest("Malformed pagination cursor.")
+    return before
 
 
 def _project_out(p: Project) -> ProjectOut:
@@ -241,6 +250,8 @@ def list_projects(session: Session, principal: Principal, limit: int, cursor: st
         data = _decode_cursor(cursor)
         try:
             at = datetime.fromisoformat(str(data["at"]))
+            if at.tzinfo is None:
+                raise ValueError("cursor time has no zone")
             pid = uuid.UUID(str(data["id"]))
         except (KeyError, ValueError) as exc:
             raise InvalidRequest("Malformed pagination cursor.") from exc
@@ -382,9 +393,7 @@ def list_revisions(
     project = _project(session, principal, project_id)
     stmt = select(SpecRevision).where(SpecRevision.project_id == project.id)
     if cursor:
-        before = _decode_cursor(cursor).get("before")
-        if not isinstance(before, int):
-            raise InvalidRequest("Malformed pagination cursor.")
+        before = _cursor_position(cursor)
         stmt = stmt.where(SpecRevision.revision < before)
     rows = list(session.scalars(stmt.order_by(SpecRevision.revision.desc()).limit(limit + 1)))
     next_cursor = _encode_cursor({"before": rows[limit - 1].revision}) if len(rows) > limit else None
@@ -410,9 +419,7 @@ def list_audit(
     project = _project(session, principal, project_id)
     stmt = select(AuditEvent).where(AuditEvent.tenant_id == principal.tenant_id, AuditEvent.project_id == project.id)
     if cursor:
-        before = _decode_cursor(cursor).get("before")
-        if not isinstance(before, int):
-            raise InvalidRequest("Malformed pagination cursor.")
+        before = _cursor_position(cursor)
         stmt = stmt.where(AuditEvent.id < before)
     rows = list(session.scalars(stmt.order_by(AuditEvent.id.desc()).limit(limit + 1)))
     next_cursor = _encode_cursor({"before": rows[limit - 1].id}) if len(rows) > limit else None

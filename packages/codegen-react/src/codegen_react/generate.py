@@ -29,6 +29,7 @@ from design_system import (
     brand_ramp,
     derive_document,
     render_screens,
+    unenforced_sections,
     validate_document,
 )
 from design_system.ir import Form as IrForm
@@ -39,7 +40,7 @@ from .data import STORE_TS, entities_ts, openapi_json
 from .jsx import DataBindings, GenerationError, Printer, components_in, is_library_component, literal, needs_layout
 
 GENERATOR = "codegen-react"
-GENERATOR_VERSION = "0.6.0"
+GENERATOR_VERSION = "0.6.1"
 MANIFEST = "workspace-manifest.json"
 
 
@@ -512,7 +513,7 @@ def generate_project(
         spec_revision=spec_revision,
         design_system=design_system_label(contract, theme),
         files=dict(sorted(files.items())),
-        warnings=[i for i in issues if i.severity == "warning"],
+        warnings=[*unenforced_sections(spec), *(i for i in issues if i.severity == "warning")],
     )
     manifest = {
         "generator": project.generator,

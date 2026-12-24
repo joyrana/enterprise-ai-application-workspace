@@ -19,6 +19,8 @@ from typing import Any
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _UNCLOSED_THINK = re.compile(r"<think>.*\Z", re.DOTALL | re.IGNORECASE)
+#: An escaped NUL (an odd number of backslashes before u0000).
+_NUL_ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\u0000")
 _HARMONY_FINAL = "<|channel|>final<|message|>"
 _HARMONY_TOKENS = re.compile(r"<\|(?:end|return|start|call|channel|message|constrain)\|>")
 
@@ -86,6 +88,8 @@ def extract_json_object(text: str) -> dict[str, Any]:
             position = start + 1
             continue
         if isinstance(value, dict):
+            if _NUL_ESCAPE.search(candidate):  # PostgreSQL cannot store it; ask for a repair instead
+                raise ExtractionError("the answer contains NUL characters")
             return value
         position = end
     raise ExtractionError(last_error or "no JSON object found in the response")
