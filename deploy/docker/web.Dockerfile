@@ -10,6 +10,10 @@ COPY apps/workspace-web ./
 RUN npx vite build && find dist -name '*.map' -delete
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine-slim@sha256:59678856b05324b7f6371f26eb1520be7fcd8bdc8ab380fc4913db8503e5a842
+# Security fixes that are newer than the base image.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY deploy/docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /src/apps/workspace-web/dist /usr/share/nginx/html
 # API_UPSTREAM: where the API listens. CSP_IDENTITY: the identity provider's origin(s), which the
