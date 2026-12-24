@@ -37,6 +37,23 @@ retention:
   promptDays: ""
   auditDays: ""
 
+limits:
+  # AI tokens per organization and day (UTC), and requests per person, minute and API pod. 0: none.
+  dailyTokens: 5000000
+  requestsPerMinute: 600
+
+metrics:
+  # Prometheus metrics on their own port, not reachable through the web app.
+  enabled: true
+  port: 9090
+  # Create PodMonitor and PrometheusRule objects (needs the Prometheus Operator).
+  prometheusOperator: false
+  # Who may scrape, as NetworkPolicy peers. Empty: anyone in the cluster.
+  scrapeFrom: []
+
+# OTLP/HTTP endpoint for traces, for example http://otel-collector:4318. Empty: no traces.
+otlpEndpoint: ""
+
 logLevel: INFO
 # Further environment variables for the API, worker and migrations: [{name: ..., value: ...}]
 extraEnv: []

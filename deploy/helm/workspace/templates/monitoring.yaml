@@ -1,0 +1,21 @@
+{{- if and .Values.metrics.enabled .Values.metrics.prometheusOperator }}
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "workspace.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchExpressions:
+      - { key: app.kubernetes.io/instance, operator: In, values: [{{ .Release.Name | quote }}] }
+      - { key: app.kubernetes.io/component, operator: In, values: [api, run-worker] }
+  podMetricsEndpoints: [{ port: metrics, interval: 30s }]
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  labels: {{- include "workspace.labels" . | nindent 4 }}
+spec:
+{{ .Files.Get "alerts.yaml" | indent 2 }}
+{{- end }}

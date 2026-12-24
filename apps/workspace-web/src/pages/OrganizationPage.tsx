@@ -8,13 +8,19 @@ import {
   MessageBarTitle,
   Spinner,
   Subtitle1,
+  Table,
+  TableBody,
+  TableCell,
+  TableHeader,
+  TableHeaderCell,
+  TableRow,
   Textarea,
   Title2,
   makeStyles,
   tokens,
 } from "@fluentui/react-components";
 import { type ReactNode, useEffect, useState } from "react";
-import { ApiError, api, type DeletedProjects } from "../api/client";
+import { ApiError, api, type DeletedProjects, type Usage } from "../api/client";
 import { ProblemMessage } from "../components/ProblemMessage";
 import { formatDateTime } from "../format";
 import { useAsync } from "../hooks/useAsync";
@@ -159,6 +165,54 @@ function note(version: number, updatedBy?: string | null): string {
   return updatedBy ? `Version ${version}, last changed by ${updatedBy}.` : `Version ${version}.`;
 }
 
+/** What the organization's AI runs used, against its daily limit (ADR-0024). */
+function UsageSection() {
+  const styles = useStyles();
+  const { state, reload } = useAsync<Usage>((signal) => api.getUsage(signal), "usage");
+  const number = (n: number) => n.toLocaleString();
+  return (
+    <section className={styles.section} aria-labelledby="usage-heading">
+      <Subtitle1 as="h2" id="usage-heading">
+        AI usage
+      </Subtitle1>
+      {state.status === "loading" && <Spinner size="tiny" label="Loading usage" />}
+      {state.status === "error" && <ProblemMessage error={state.error} onRetry={reload} />}
+      {state.status === "success" && (
+        <>
+          <Body1>
+            {number(state.data.used_today)} tokens today
+            {state.data.daily_token_limit > 0
+              ? ` of ${number(state.data.daily_token_limit)}. The limit resets at midnight UTC.`
+              : ". There is no daily limit."}
+          </Body1>
+          {state.data.days.length > 0 && (
+            <Table aria-label="AI usage per day" size="small">
+              <TableHeader>
+                <TableRow>
+                  <TableHeaderCell>Day (UTC)</TableHeaderCell>
+                  <TableHeaderCell>Runs</TableHeaderCell>
+                  <TableHeaderCell>Tokens</TableHeaderCell>
+                  <TableHeaderCell>Estimated cost (USD)</TableHeaderCell>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {state.data.days.map((d) => (
+                  <TableRow key={d.day}>
+                    <TableCell>{d.day}</TableCell>
+                    <TableCell>{number(d.runs)}</TableCell>
+                    <TableCell>{number(d.tokens)}</TableCell>
+                    <TableCell>{d.cost_usd > 0 ? d.cost_usd.toFixed(2) : "No prices configured"}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 /** Deleted projects can be restored until retention removes them (ADR-0022). */
 function DeletedProjectsSection() {
   const styles = useStyles();
@@ -255,6 +309,7 @@ export function OrganizationPage() {
           return { version: t.version, value: t.themes, note: note(t.version) };
         }}
       />
+      <UsageSection />
       <DeletedProjectsSection />
     </div>
   );

@@ -39,7 +39,7 @@ from skill_sdk.workflow import (
 )
 from skill_sdk.workflow import start as initial_state
 
-from . import runs, service
+from . import runs, service, usage
 from .access import Role
 from .ai import ModelRuntime
 from .auth import Principal
@@ -197,7 +197,7 @@ def _drive(
     state, action = advance(definition, before, str(wf.input.get("message", "")), unmet)
     created: list[uuid.UUID] = []
     if isinstance(action, StartStep):
-        problem = _cannot_run(runtime, spec)
+        problem = _cannot_run(runtime, spec) or usage.limit_problem(session, principal.tenant_id)
         if problem is not None:
             step = state.steps[action.index]
             step.status = StepStatus.FAILED
@@ -347,6 +347,7 @@ def start_workflow(
     problem = runs.data_policy_problem(runtime, spec)
     if problem is not None:
         raise ModelPolicyDenied(problem)
+    usage.check_limit(session, principal)
     runs.check_active_limit(session, principal)
 
     wf = Workflow(

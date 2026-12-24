@@ -30,6 +30,9 @@ spec:
           image: {{ .Values.image.api }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["python", "-m", "workspace_api.run_worker", "--alive-file", "/tmp/alive"]
+          {{- if .Values.metrics.enabled }}
+          ports: [{ name: metrics, containerPort: {{ .Values.metrics.port }} }]
+          {{- end }}
           env:
             {{- include "workspace.env" . | nindent 12 }}
             {{- include "workspace.modelEnv" . | nindent 12 }}

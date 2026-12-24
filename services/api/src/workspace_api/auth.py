@@ -20,6 +20,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from .config import AuthMode
 from .errors import Unauthenticated
+from .ratelimit import route_cost
 
 TENANT_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
 #: ``|`` appears in the subject of several providers (for example ``auth0|...``).
@@ -69,8 +70,11 @@ def current_principal(
         if credentials is None:
             raise Unauthenticated("Sign in to continue.")
         principal: Principal = request.app.state.oidc.verify(credentials.credentials)
-        return principal
-    return _dev_principal(x_dev_tenant, x_dev_user, x_dev_roles)
+    else:
+        principal = _dev_principal(x_dev_tenant, x_dev_user, x_dev_roles)
+    path = getattr(request.scope.get("route"), "path", "")
+    request.app.state.limiter.check(principal.tenant_id, principal.user_id, route_cost(path))
+    return principal
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]

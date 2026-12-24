@@ -373,7 +373,20 @@ jobs:
           set -euo pipefail
           values="--set existingSecret=s --set oidc.issuer=https://login.example.com --set oidc.webClientId=w"
           $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "helm lint" helm lint --strict deploy/helm/workspace $values
-          helm template ws deploy/helm/workspace $values --set model.profile=ollama --set model.id=m --set ingress.enabled=true --set ingress.host=h.example.com > /dev/null
+          helm template ws deploy/helm/workspace $values --set model.profile=ollama --set model.id=m --set metrics.prometheusOperator=true --set ingress.enabled=true --set ingress.host=h.example.com > /dev/null
+      - name: Test the alerting rules
+        env:
+          PROMETHEUS_VERSION: "3.0.1"
+        run: |
+          set -euo pipefail
+          cmp deploy/monitoring/alerts.yaml deploy/helm/workspace/alerts.yaml
+          base="https://github.com/prometheus/prometheus/releases/download/v${PROMETHEUS_VERSION}"
+          archive="prometheus-${PROMETHEUS_VERSION}.linux-amd64.tar.gz"
+          curl -fsSLO "${base}/${archive}"
+          curl -fsSLO "${base}/sha256sums.txt"
+          grep " ${archive}\$" sha256sums.txt | sha256sum --check --strict
+          tar -xzf "${archive}" --strip-components=1 "prometheus-${PROMETHEUS_VERSION}.linux-amd64/promtool"
+          $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "alert rules" ./promtool test rules deploy/monitoring/alerts.test.yaml
       - name: Install on a cluster and upgrade under traffic
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "helm upgrade" scripts/ci/helm_rolling_upgrade.sh
 

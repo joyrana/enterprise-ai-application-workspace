@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import time
 import uuid
 from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
@@ -43,7 +44,7 @@ from skill_sdk import (
     unmet_preconditions,
 )
 
-from . import access, leases, service, workflows
+from . import access, leases, metrics, service, telemetry, usage, workflows
 from .access import Role, SecondApproverRequired
 from .ai import ModelRuntime
 from .auth import Principal
@@ -108,16 +109,16 @@ def _classification(spec: ApplicationSpec) -> str | None:
 def _model_info(raw: dict[str, Any] | None) -> RunModelInfo | None:
     if not raw:
         return None
-    usage = raw.get("usage") or {}
+    used = raw.get("usage") or {}
     calls = raw.get("calls") or []
     return RunModelInfo(
         model_id=str(raw.get("model_id", "")),
         profile=str(raw.get("profile", "")),
         prompt_version=raw.get("prompt_version"),
         usage=ModelUsage(
-            prompt_tokens=int(usage.get("prompt_tokens", 0)),
-            completion_tokens=int(usage.get("completion_tokens", 0)),
-            total_tokens=int(usage.get("total_tokens", 0)),
+            prompt_tokens=int(used.get("prompt_tokens", 0)),
+            completion_tokens=int(used.get("completion_tokens", 0)),
+            total_tokens=int(used.get("total_tokens", 0)),
         ),
         repaired=bool(raw.get("repaired", False)),
         calls=len(calls),
@@ -328,6 +329,7 @@ def new_run(
         idempotency_fingerprint=idempotency_fingerprint,
         workflow_id=workflow_id,
         workflow_step=workflow_step,
+        trace_parent=telemetry.current_trace_parent(),
     )
     session.add(run)
     service.audit(
@@ -390,6 +392,7 @@ def create_run(
     if problem is not None:
         raise ModelPolicyDenied(problem)
 
+    usage.check_limit(session, principal)
     check_active_limit(session, principal)
     run = new_run(
         session,
@@ -416,16 +419,23 @@ def create_run(
 
 def _failed_model_info(runtime: ModelRuntime, prompt_version: str | None, exc: ModelError) -> dict[str, Any]:
     """What a failed run still spent: its calls were made and billed even though it has no result."""
-    usage = sum((c.usage for c in exc.calls), Usage())
+    used = sum((c.usage for c in exc.calls), Usage())
     return {
         "model_id": runtime.model_id,
         "profile": runtime.profile,
         "prompt_version": prompt_version,
-        "usage": usage.model_dump() | {"total_tokens": usage.total_tokens},
+        "usage": used.model_dump() | {"total_tokens": used.total_tokens},
         "repaired": False,
-        "estimated_cost_usd": runtime.prices.cost(usage) if runtime.prices else None,
+        "estimated_cost_usd": runtime.prices.cost(used) if runtime.prices else None,
         "calls": [c.model_dump() for c in exc.calls],
     }
+
+
+def _record_usage(session: Session, run: WorkflowRun) -> None:
+    """Count the run's tokens, for routing and for the skill, toward the tenant's day."""
+    parts = [run.model or {}, (run.routing or {}).get("model") or {}]
+    tokens = sum(int((p.get("usage") or {}).get("total_tokens", 0)) for p in parts)
+    usage.record(session, run.tenant_id, tokens=tokens, cost_usd=(run.model or {}).get("estimated_cost_usd"))
 
 
 def _claim(session: Session, worker: str, *conditions: ColumnElement[bool]) -> leases.Claim | None:
@@ -499,6 +509,10 @@ def execute_claimed(
         error: dict[str, Any] | None = None
         prompt_version: str | None = None
         cleanup = ExitStack()
+        span = cleanup.enter_context(telemetry.run_span(run.trace_parent))
+        span.set_attribute("workspace.run_id", str(run_id))
+        started = time.perf_counter()
+        metrics.RUN_WAIT_SECONDS.observe(max(0.0, (datetime.now(UTC) - run.created_at).total_seconds()))
         cleanup.enter_context(leases.heartbeat(db, WorkflowRun, claim, max_s=_deadline_s(run, registry) + 30))
         try:
             check_data_policy(
@@ -569,6 +583,7 @@ def execute_claimed(
             if not leases.still_held(session, WorkflowRun, claim):
                 # Another worker took over, or the run was given up. Its outcome stands.
                 session.rollback()
+                metrics.LEASES_LOST.labels("ai_run").inc()
                 log.warning("lease lost, result discarded", extra={"run_id": str(run_id)})
                 return []
         run.lease_token = run.lease_expires_at = None
@@ -589,8 +604,12 @@ def execute_claimed(
             flagged_proposals=len((run.safety or {}).get("flagged_proposals", [])),
             error_kind=error["kind"] if error else None,
         )
+        _record_usage(session, run)
         next_runs = workflows.on_run_finished(session, run, runtime, registry) if run.workflow_id else []
         session.commit()
+        skill_label = run.skill_id or "none"
+        metrics.RUNS.labels(skill_label, status, error["kind"] if error else "").inc()
+        metrics.RUN_SECONDS.labels(skill_label).observe(time.perf_counter() - started)
         return next_runs
     finally:
         session.close()

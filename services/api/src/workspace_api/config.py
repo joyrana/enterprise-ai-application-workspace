@@ -84,6 +84,10 @@ class Settings:
     oidc: OidcSettings | None = None
     #: Interactive API docs and the OpenAPI document. Off in production unless asked for.
     api_docs: bool = True
+    #: AI tokens a tenant may use per day (UTC). 0: no limit.
+    daily_token_limit: int = 5_000_000
+    #: Requests per person and minute, per API process. 0: no limit.
+    rate_limit_per_minute: int = 600
 
     def __post_init__(self) -> None:
         if not self.database_url.startswith("postgresql"):
@@ -98,6 +102,8 @@ class Settings:
             raise ConfigError("AUTH_MODE=oidc needs OIDC_ISSUER and OIDC_AUDIENCE")
         if self.run_execution is RunExecution.INLINE and production:
             raise ConfigError("RUN_EXECUTION=inline loses running work on restart and is refused in production")
+        if self.daily_token_limit < 0 or self.rate_limit_per_minute < 0:
+            raise ConfigError("TENANT_DAILY_TOKEN_LIMIT and RATE_LIMIT_PER_MINUTE must not be negative")
         if self.max_body_bytes < 1024:
             raise ConfigError("MAX_BODY_BYTES must be at least 1024")
         if "*" in self.cors_origins:
@@ -127,6 +133,8 @@ class Settings:
             auth_mode = AuthMode(source["AUTH_MODE"]) if serves_requests else None
             default_execution = "worker" if environment is Environment.PRODUCTION else "inline"
             run_execution = RunExecution(source.get("RUN_EXECUTION") or default_execution)
+            daily_token_limit = int(source.get("TENANT_DAILY_TOKEN_LIMIT") or 5_000_000)
+            rate_limit = int(source.get("RATE_LIMIT_PER_MINUTE") or 600)
             max_body = int(source.get("MAX_BODY_BYTES", "1048576"))
         except ValueError as exc:
             raise ConfigError(f"invalid configuration: {exc}") from exc
@@ -141,6 +149,8 @@ class Settings:
             log_level=source.get("LOG_LEVEL", "INFO").upper(),
             run_execution=run_execution,
             oidc=oidc,
+            daily_token_limit=daily_token_limit,
+            rate_limit_per_minute=rate_limit,
             api_docs=(source.get("API_DOCS") or str(environment is not Environment.PRODUCTION)).lower() == "true",
         )
 

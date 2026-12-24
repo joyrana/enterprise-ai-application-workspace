@@ -5,6 +5,16 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 6: Observability and cost control (ADR-0024)
+
+- Prometheus metrics on a private port, OpenTelemetry traces that follow a run into the worker, and
+  JSON logs with trace ids. None contain prompts, tenant ids or user ids.
+- Alerting rules with tests that inject a model outage and a stuck queue, and a
+  [runbook](operations/runbooks.md) per alert.
+- A daily token limit per organization, with usage shown on the Organization page, and a request
+  limit per person.
+- Evidence: `test_observability.py`, `deploy/monitoring/alerts.test.yaml`.
+
 ### Phase 5: Deployment (ADR-0023)
 
 - Images for the API/worker and the web app; a Compose file and a Helm chart

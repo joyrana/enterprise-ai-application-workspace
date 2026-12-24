@@ -28,7 +28,7 @@ from sqlalchemy.orm import Session
 from build_runner import BuildReport, SandboxLimits, build_archive
 from codegen_react import toolchain
 
-from . import code, leases, service
+from . import code, leases, metrics, service
 from .access import Role
 from .auth import Principal
 from .db import ALL_TENANTS, BUILD_ACTIVE, Build, Database
@@ -232,6 +232,7 @@ def process_one(
             status = "runner_error"
         if not leases.still_held(session, Build, claim):
             session.rollback()
+            metrics.LEASES_LOST.labels("build").inc()
             log.warning("lease lost, build result discarded", extra={"build_id": str(claim.id)})
             return claim.id
         build.status = status
@@ -240,6 +241,8 @@ def process_one(
         build.lease_token = build.lease_expires_at = None
         service.audit(session, principal, build.project_id, "build.finished", build_id=str(build.id), status=status)
         session.commit()
+        metrics.BUILDS.labels(status).inc()
+        metrics.BUILD_SECONDS.observe(int(result.get("duration_ms") or 0) / 1000)
         return build.id
     finally:
         session.close()

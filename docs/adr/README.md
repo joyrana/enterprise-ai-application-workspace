@@ -25,6 +25,7 @@
 | [0021](0021-identity-and-project-access.md) | OpenID Connect sign-in and project roles | Accepted |
 | [0022](0022-data-protection.md) | Row-level security, append-only audit, deletion and retention | Accepted |
 | [0023](0023-deployment.md) | Deployment: two images, Compose or Helm, builds on their own host | Accepted |
+| [0024](0024-observability-and-limits.md) | Metrics, traces and limits | Accepted |
 
 Template: context → decision → consequences. Superseding an ADR means adding a new one and
 marking the old one "Superseded by ADR-NNNN", never rewriting history.

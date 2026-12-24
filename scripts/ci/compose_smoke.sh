@@ -22,6 +22,8 @@ expect "API docs are not served" 404 "$(docker compose -f deploy/compose.yml exe
 import urllib.request, urllib.error
 try: print(urllib.request.urlopen('http://127.0.0.1:8000/docs').status)
 except urllib.error.HTTPError as e: print(e.code)")"
+expect "metrics are not public" 404 "$(code $base/api/metrics)"
+expect "metrics are served inside" 1.0 "$(compose exec -T api python -c "import urllib.request as u; print(next(l.split()[-1] for l in u.urlopen('http://127.0.0.1:9090/metrics').read().decode().splitlines() if l.startswith('workspace_database_up ')))")"
 expect "no source maps are published" 0 "$(compose exec -T web sh -c 'find /usr/share/nginx/html -name "*.map" | wc -l' | tr -d ' ')"
 headers="$(curl -sI $base/)"
 grep -qi "content-security-policy: default-src 'none'.*https://login.example.com" <<<"$headers" || { echo "::error::no CSP"; exit 1; }
