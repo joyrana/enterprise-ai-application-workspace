@@ -34,7 +34,7 @@ def create_app(
     settings = settings or get_settings()
     runtime = ModelRuntime.from_env() if model_runtime is _FROM_ENV else model_runtime
     configure_logging(settings.log_level)
-    db = Database(settings.database_url)
+    db = Database(settings.database_url, run_execution=settings.run_execution)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:

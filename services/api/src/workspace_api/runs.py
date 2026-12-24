@@ -6,9 +6,9 @@ precondition filter runs, and the model chooses only when several skills apply.
 A succeeded run holds proposals; applying the person's decisions creates at most
 one new spec revision and can happen only once per run.
 
-Execution happens after the HTTP response (FastAPI background task) in its own
-database session. State is durable: if the process stops mid-run, the run is
-marked ``failed`` with kind ``interrupted`` once it is older than its deadline.
+Execution happens in the run worker (``run_worker.py``), or, in inline mode, after the HTTP
+response. Either way the run is held by a lease (``leases.py``): if its worker dies, another
+worker starts it again, and after ``MAX_RUN_ATTEMPTS`` it is failed as ``interrupted``.
 """
 
 from __future__ import annotations
@@ -17,11 +17,12 @@ import hashlib
 import logging
 import re
 import uuid
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import TypeAdapter
-from sqlalchemy import func, select, update
+from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -42,9 +43,10 @@ from skill_sdk import (
     unmet_preconditions,
 )
 
-from . import service, workflows
+from . import leases, service, workflows
 from .ai import ModelRuntime
 from .auth import Principal
+from .config import RunExecution
 from .db import Database, Project, WorkflowRun
 from .errors import (
     FieldError,
@@ -78,7 +80,10 @@ log = logging.getLogger("workspace_api.runs")
 
 MAX_ACTIVE_RUNS_PER_TENANT = 3
 ROUTING_DEADLINE_S = 60.0
-_STALE_GRACE = timedelta(seconds=60)
+#: A run is started again after a worker crash, at most this many times in total.
+MAX_RUN_ATTEMPTS = 3
+#: Without workers, a run still queued after this long was lost in a restart.
+INLINE_QUEUE_LIMIT = timedelta(minutes=5)
 IDEMPOTENCY_KEY = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
 _COMMANDS = TypeAdapter(list[SpecCommand])
 
@@ -184,34 +189,50 @@ def _run(
 
 
 def _deadline_s(run: WorkflowRun, registry: SkillRegistry) -> float:
-    skill_timeout = 0.0
+    """The longest a run may legitimately take: routing plus its skill (or the slowest skill)."""
+    longest = max((m.timeout_s for m in registry.manifests()), default=180.0)
     if run.skill_id:
         try:
-            skill_timeout = registry.get(run.skill_id, run.skill_version).manifest.timeout_s
+            return ROUTING_DEADLINE_S + registry.get(run.skill_id, run.skill_version).manifest.timeout_s
         except Exception:  # an old run of a skill version no longer registered
-            skill_timeout = 0.0
-    longest = max((m.timeout_s for m in registry.manifests()), default=180.0)
-    return ROUTING_DEADLINE_S + (skill_timeout or longest)
+            return ROUTING_DEADLINE_S + longest
+    return ROUTING_DEADLINE_S + longest
+
+
+def fail_abandoned(session: Session, registry: SkillRegistry, *conditions: ColumnElement[bool]) -> int:
+    """Fail runs nobody will finish, together with their workflow step. Commits; returns how many.
+
+    With workers, a run whose worker died is started again, so only one that used up its
+    attempts is abandoned. Without workers (inline execution), nothing would ever pick a run up
+    again, so an expired or long-queued one is abandoned at once.
+    """
+    if session.info.get("run_execution") is RunExecution.WORKER:
+        abandoned = leases.expired(WorkflowRun) & (WorkflowRun.attempts >= MAX_RUN_ATTEMPTS)
+    else:
+        too_old = datetime.now(UTC) - INLINE_QUEUE_LIMIT
+        abandoned = leases.expired(WorkflowRun) | (
+            (WorkflowRun.status == "queued") & (WorkflowRun.created_at < too_old)
+        )
+    rows = session.scalars(
+        select(WorkflowRun).where(abandoned, *conditions).with_for_update(skip_locked=True).limit(100)
+    ).all()
+    for run in rows:
+        run.status = "failed"
+        run.finished_at = datetime.now(UTC)
+        run.lease_token = run.lease_expires_at = None
+        run.error = {"kind": "interrupted", "message": "The run did not finish. Start a new run to try again."}
+        principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by)
+        service.audit(session, principal, run.project_id, "ai.run.failed", run_id=str(run.id), error_kind="interrupted")
+        session.flush()
+        if run.workflow_id:
+            workflows.on_run_finished(session, run, None, registry)
+    session.commit()
+    return len(rows)
 
 
 def expire_if_stale(session: Session, run: WorkflowRun, registry: SkillRegistry) -> None:
-    """Mark runs that can no longer finish (process stopped) as interrupted."""
-    if run.status not in ("queued", "running"):
-        return
-    reference = run.started_at or run.created_at
-    if datetime.now(UTC) - reference <= timedelta(seconds=_deadline_s(run, registry)) + _STALE_GRACE:
-        return
-    session.execute(
-        update(WorkflowRun)
-        .where(WorkflowRun.id == run.id, WorkflowRun.status.in_(("queued", "running")))
-        .values(
-            status="failed",
-            finished_at=func.now(),
-            error={"kind": "interrupted", "message": "The run did not finish. Start a new run to try again."},
-        )
-    )
-    session.commit()
-    session.refresh(run)
+    if run.status in ("queued", "running") and fail_abandoned(session, registry, WorkflowRun.id == run.id):
+        session.refresh(run)
 
 
 # --------------------------------------------------------------------------- skills
@@ -242,6 +263,8 @@ def list_skills(session: Session, principal: Principal, project_id: uuid.UUID, r
 
 
 def check_active_limit(session: Session, principal: Principal) -> None:
+    """Refuse a new run at the tenant's limit. Holds a tenant lock until the caller commits its insert."""
+    leases.lock_tenant(session, "runs", principal.tenant_id)
     active = session.scalar(
         select(func.count())
         .select_from(WorkflowRun)
@@ -321,6 +344,7 @@ def create_run(
     registry: SkillRegistry,
 ) -> tuple[RunOut, bool]:
     """Create a queued run. Returns (run, created). The caller schedules execution when created."""
+    fail_abandoned(session, registry, WorkflowRun.tenant_id == principal.tenant_id)
     project = service.find_project(session, principal, project_id)
     fingerprint = None
     if idempotency_key is not None:
@@ -391,31 +415,57 @@ def _failed_model_info(runtime: ModelRuntime, prompt_version: str | None, exc: M
     }
 
 
-def execute_run(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registry: SkillRegistry) -> None:
-    """Route and run a queued request to completion. Safe to call more than once (claims atomically).
+def _claim(session: Session, worker: str, *conditions: ColumnElement[bool]) -> leases.Claim | None:
+    token = uuid.uuid4()
+    candidate = (
+        select(WorkflowRun.id)
+        .where(*conditions)
+        .order_by(WorkflowRun.created_at, WorkflowRun.id)
+        .limit(1)
+        .with_for_update(skip_locked=True)
+        .scalar_subquery()
+    )
+    claimed = session.execute(
+        update(WorkflowRun)
+        .where(WorkflowRun.id == candidate)
+        .values(**leases.claim_values(WorkflowRun, token, worker))
+        .returning(WorkflowRun.id)
+        .execution_options(synchronize_session=False)
+    ).scalar()
+    session.commit()
+    return leases.Claim(claimed, token) if claimed is not None else None
 
-    When the run is a workflow step, the workflow checkpoint is updated in the same
-    transaction, and any step that can start next (no review needed) runs here too.
-    """
+
+def claim_next(session: Session, worker: str) -> leases.Claim | None:
+    """Take the oldest run that is queued, or whose worker died and that has attempts left."""
+    waiting = WorkflowRun.status == "queued"
+    orphaned = leases.expired(WorkflowRun) & (WorkflowRun.attempts < MAX_RUN_ATTEMPTS)
+    return _claim(session, worker, waiting | orphaned)
+
+
+def execute_run(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registry: SkillRegistry) -> None:
+    """Execute a queued run inside the API process (inline mode), and any workflow step it unlocks."""
     pending = [run_id]
     while pending:
-        pending.extend(_execute_one(db, pending.pop(0), runtime, registry))
+        with db.new_session() as session:
+            claim = _claim(session, "inline", WorkflowRun.id == pending.pop(0), WorkflowRun.status == "queued")
+        if claim is not None:
+            pending.extend(execute_claimed(db, claim, runtime, registry))
 
 
-def _execute_one(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registry: SkillRegistry) -> list[uuid.UUID]:
+def execute_claimed(
+    db: Database, claim: leases.Claim, runtime: ModelRuntime, registry: SkillRegistry
+) -> list[uuid.UUID]:
+    """Route and run a claimed request, and store the result if the claim still holds.
+
+    When the run is a workflow step, the workflow checkpoint is updated in the same transaction.
+    Returns the queued runs of steps that can start next.
+    """
     session = db.new_session()
     try:
-        claimed = session.execute(
-            update(WorkflowRun)
-            .where(WorkflowRun.id == run_id, WorkflowRun.status == "queued")
-            .values(status="running", started_at=func.now())
-            .returning(WorkflowRun.id)
-        ).first()
-        session.commit()
-        if claimed is None:
-            return []
-        run = session.get(WorkflowRun, run_id)
+        run = session.get(WorkflowRun, claim.id)
         assert run is not None
+        run_id = run.id
         principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by)
         project = service.find_project(session, principal, run.project_id)
         spec = service.spec_at(session, project, run.base_revision)
@@ -429,14 +479,15 @@ def _execute_one(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registr
         model: dict[str, Any] | None = None
         error: dict[str, Any] | None = None
         prompt_version: str | None = None
-        closing: list[object] = []
+        cleanup = ExitStack()
+        cleanup.enter_context(leases.heartbeat(db, WorkflowRun, claim, max_s=_deadline_s(run, registry) + 30))
         try:
             check_data_policy(
                 runtime.capabilities, _classification(spec), allow_remote=runtime.allow_remote_for_confidential
             )
             provider = runtime.provider()
             # The run's own HTTP connections are released when it ends, however it ends.
-            closing.append(provider)
+            cleanup.callback(getattr(provider, "close", lambda: None))
             decision = SkillRouter(registry).route(
                 message,
                 spec,
@@ -493,11 +544,15 @@ def _execute_one(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registr
             log.exception("ai run crashed", extra={"run_id": str(run_id)})
             error = {"kind": "internal", "message": "The run failed unexpectedly. Quote the run id when reporting it."}
         finally:
-            for item in closing:
-                close = getattr(item, "close", None)
-                if callable(close):
-                    close()
+            cleanup.close()
 
+        with session.no_autoflush:
+            if not leases.still_held(session, WorkflowRun, claim):
+                # Another worker took over, or the run was given up. Its outcome stands.
+                session.rollback()
+                log.warning("lease lost, result discarded", extra={"run_id": str(run_id)})
+                return []
+        run.lease_token = run.lease_expires_at = None
         run.status = status
         run.result = result
         run.model = model

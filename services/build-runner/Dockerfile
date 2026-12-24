@@ -13,4 +13,5 @@ RUN npm ci --ignore-scripts --no-audit --no-fund \
 COPY services/build-runner/container/build.sh /opt/runner/build.sh
 USER node
 WORKDIR /work
-ENTRYPOINT ["/bin/sh", "/opt/runner/build.sh"]
+# The worker enforces the real deadline. This ceiling ends a build whose worker died.
+ENTRYPOINT ["timeout", "-k", "10", "900", "/bin/sh", "/opt/runner/build.sh"]

@@ -132,6 +132,7 @@ jobs:
       MODEL_BASE_URL: http://127.0.0.1:9100/v1
       MODEL_ID: fake-e2e
       MODEL_REMOTE: "false"
+      RUN_EXECUTION: worker
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +158,7 @@ jobs:
           set -euo pipefail
           nohup uv run python scripts/e2e/fake_openai_server.py --port 9100 > fake-model.log 2>&1 &
           nohup uv run uvicorn workspace_api.main:app --host 127.0.0.1 --port 8000 > api.log 2>&1 &
+          nohup uv run python -m workspace_api.run_worker > worker.log 2>&1 &
           for i in $(seq 1 60); do
             curl -fsS http://127.0.0.1:8000/readyz && exit 0
             sleep 1
@@ -189,6 +191,7 @@ jobs:
             apps/workspace-web/test-results/
             api.log
             fake-model.log
+            worker.log
           retention-days: 14
 
   generated-apps:

@@ -22,6 +22,7 @@ dependencies = [
 
 [project.scripts]
 workspace-api-export-openapi = "workspace_api.export:main"
+workspace-run-worker = "workspace_api.run_worker:main"
 workspace-build-worker = "workspace_api.build_worker:main"
 
 [build-system]

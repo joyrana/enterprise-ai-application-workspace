@@ -23,6 +23,13 @@ class AuthMode(StrEnum):
     DEV = "dev"
 
 
+class RunExecution(StrEnum):
+    #: Queued AI runs are executed by ``python -m workspace_api.run_worker`` (ADR-0020).
+    WORKER = "worker"
+    #: The API executes runs itself after responding. Simple, but a restart loses running work.
+    INLINE = "inline"
+
+
 class ConfigError(RuntimeError):
     pass
 
@@ -44,15 +51,19 @@ class Settings:
     cors_origins: tuple[str, ...] = ()
     max_body_bytes: int = 1_048_576
     log_level: str = "INFO"
+    run_execution: RunExecution = RunExecution.INLINE
 
     def __post_init__(self) -> None:
         if not self.database_url.startswith("postgresql"):
             raise ConfigError("DATABASE_URL must be a PostgreSQL URL (postgresql+psycopg://...)")
-        if self.auth_mode is AuthMode.DEV and self.environment is Environment.PRODUCTION:
+        production = self.environment is Environment.PRODUCTION
+        if self.auth_mode is AuthMode.DEV and production:
             raise ConfigError(
                 "AUTH_MODE=dev trusts client-supplied identity headers and is refused when APP_ENV=production. "
                 "Configure a real identity provider before deploying."
             )
+        if self.run_execution is RunExecution.INLINE and production:
+            raise ConfigError("RUN_EXECUTION=inline loses running work on restart and is refused in production")
         if self.max_body_bytes < 1024:
             raise ConfigError("MAX_BODY_BYTES must be at least 1024")
         if "*" in self.cors_origins:
@@ -74,6 +85,8 @@ class Settings:
         try:
             environment = Environment(source.get("APP_ENV", "development"))
             auth_mode = AuthMode(source.get("AUTH_MODE", "dev"))
+            default_execution = "worker" if environment is Environment.PRODUCTION else "inline"
+            run_execution = RunExecution(source.get("RUN_EXECUTION") or default_execution)
             max_body = int(source.get("MAX_BODY_BYTES", "1048576"))
         except ValueError as exc:
             raise ConfigError(f"invalid configuration: {exc}") from exc
@@ -85,6 +98,7 @@ class Settings:
             cors_origins=origins,
             max_body_bytes=max_body,
             log_level=source.get("LOG_LEVEL", "INFO").upper(),
+            run_execution=run_execution,
         )
 
 

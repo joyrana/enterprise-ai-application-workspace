@@ -18,6 +18,7 @@ from skill_sdk import SkillRegistry
 from . import builds, code, impact, org, runs, service, themes, ui, upgrade, workflows
 from .ai import ModelRuntime
 from .auth import CurrentPrincipal
+from .config import RunExecution, Settings
 from .errors import Problem
 from .schemas import (
     MAX_REVISION,
@@ -330,12 +331,12 @@ def start_run(
     registry = _registry(request)
     run, created = runs.create_run(session, principal, project_id, body, idempotency_key, runtime, registry)
     response.headers["Location"] = f"/api/v1/projects/{project_id}/runs/{run.id}"
-    if created and runtime is not None:
+    if created and runtime is not None and _inline(request):
         # Background tasks run before request dependencies are torn down, so give the request's
         # connection back now instead of holding it for the whole run.
         session.close()
         background.add_task(runs.execute_run, request.app.state.db, run.id, runtime, registry)
-    else:
+    if not created:
         response.status_code = status.HTTP_200_OK
     return run
 
@@ -390,6 +391,11 @@ def apply_project_run(
     return result
 
 
+def _inline(request: Request) -> bool:
+    settings: Settings = request.app.state.settings
+    return settings.run_execution is RunExecution.INLINE
+
+
 def _schedule(
     request: Request,
     session: Session,
@@ -398,7 +404,8 @@ def _schedule(
     runtime: ModelRuntime | None,
     registry: SkillRegistry,
 ) -> None:
-    if runtime is None or not run_ids:
+    """Execute newly queued runs here in inline mode; otherwise a worker picks them up."""
+    if runtime is None or not run_ids or not _inline(request):
         return
     session.close()  # see start_run: do not hold the request's connection during the run
     for run_id in run_ids:
@@ -671,6 +678,7 @@ async def upgrade_project_code(
         "The API only records the request; a separate worker builds the project in a container with no "
         "network and no credentials (ADR-0015). One active build per project."
     ),
+    responses={409: _PROBLEM, 429: _PROBLEM},
 )
 def create_build(
     project_id: ProjectId, principal: CurrentPrincipal, session: DbSession, revision: Revision = None

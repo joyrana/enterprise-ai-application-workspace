@@ -151,7 +151,9 @@ def _audit(session: Session, principal: Principal, project_id: uuid.UUID | None,
 def _project(session: Session, principal: Principal, project_id: uuid.UUID, *, lock: bool = False) -> Project:
     stmt = select(Project).where(Project.id == project_id, Project.tenant_id == principal.tenant_id)
     if lock:
-        stmt = stmt.with_for_update()
+        # NO KEY UPDATE still serializes writers of the project, but does not block other
+        # transactions from adding rows that reference it (audit events, runs, builds).
+        stmt = stmt.with_for_update(key_share=True)
     project = session.scalars(stmt).one_or_none()
     if project is None:
         raise NotFound(f"Project {project_id} was not found.")

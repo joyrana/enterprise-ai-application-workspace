@@ -5,6 +5,16 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 2: Durable execution (ADR-0020)
+
+- AI runs execute in a separate worker that holds each run with a renewable lease.
+- A run or build whose worker dies is started again, at most 3 and 2 times.
+- Results are fenced: a worker that lost its lease cannot overwrite a newer outcome.
+- The limit of three active runs per tenant holds under parallel requests, and dead runs no longer
+  count toward it.
+- Workers retry database outages and drain on SIGTERM.
+- Evidence: `services/api/tests/test_durable_execution.py`. The browser tests run with a worker.
+
 ### Phase 1: Safe runtime
 
 - **Model calls hold no database connection.** Five concurrent runs used to exhaust the pool of

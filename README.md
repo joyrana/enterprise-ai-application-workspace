@@ -288,6 +288,13 @@ npm run dev                     # http://localhost:5173 (proxies /api to :8000)
 
 API docs: http://localhost:8000/docs
 
+AI runs execute inside the API by default. To run them in a separate, crash-safe worker, as in
+production (ADR-0020), set `RUN_EXECUTION=worker` for the API and start:
+
+```bash
+uv run python -m workspace_api.run_worker
+```
+
 Optional: isolated builds of generated projects (ADR-0015) need Docker and a separate worker:
 
 ```bash
