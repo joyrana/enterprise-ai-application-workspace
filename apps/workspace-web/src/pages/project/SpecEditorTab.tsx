@@ -7,11 +7,14 @@ import {
   MessageBarActions,
   MessageBarBody,
   MessageBarTitle,
+  Spinner,
+  Tab,
+  TabList,
   Textarea,
   makeStyles,
   tokens,
 } from "@fluentui/react-components";
-import { useState } from "react";
+import { Suspense, lazy, useState } from "react";
 import {
   ApiError,
   api,
@@ -22,6 +25,9 @@ import {
 } from "../../api/client";
 import { usePermissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
+import type { JsonObject } from "./form/schema";
+
+const SpecForm = lazy(() => import("./form/SpecForm"));
 
 const useStyles = makeStyles({
   root: { display: "grid", gap: tokens.spacingVerticalM },
@@ -67,9 +73,8 @@ function parse(text: string): { ok: true; value: unknown } | { ok: false; messag
 }
 
 /**
- * Milestone 1 editor: the canonical spec as JSON, validated and saved by the
- * backend with optimistic concurrency. Structured, section-by-section editors
- * replace this in Milestone 2; the save contract stays the same.
+ * Edits the canonical specification as a form, section by section, or as JSON. Both change the same
+ * draft. The backend validates it and saves it with optimistic concurrency.
  */
 export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, draft, onDraftChange }: Props) {
   const styles = useStyles();
@@ -86,6 +91,9 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, dr
   };
   const [busy, setBusy] = useState<"validate" | "impact" | "save" | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
+  const [view, setView] = useState<"form" | "json">("form");
+  const [discards, setDiscards] = useState(0);
+  const parsedText = parse(text);
   const dirty = text !== original;
 
   const validate = async () => {
@@ -157,15 +165,41 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, dr
           </MessageBarBody>
         </MessageBar>
       )}
-      <Field label="Specification (JSON)">
-        <Textarea
-          className={styles.editor}
-          textarea={{ className: styles.editor, spellCheck: false, readOnly: !canEdit }}
-          value={text}
-          resize="vertical"
-          onChange={(_, data) => update({ text: data.value })}
-        />
-      </Field>
+      <TabList
+        size="small"
+        selectedValue={view}
+        onTabSelect={(_, data) => setView(data.value as "form" | "json")}
+        aria-label="How to edit"
+      >
+        <Tab value="form">Form</Tab>
+        <Tab value="json">JSON</Tab>
+      </TabList>
+      {view === "form" && parsedText.ok && (
+        <Suspense fallback={<Spinner label="Loading the form" />}>
+          <SpecForm
+            key={discards}
+            spec={parsedText.value as JsonObject}
+            saved={revision.spec as unknown as JsonObject}
+            onChange={(spec) => update({ text: JSON.stringify(spec, null, 2) })}
+          />
+        </Suspense>
+      )}
+      {view === "form" && !parsedText.ok && (
+        <MessageBar intent="warning">
+          <MessageBarBody>The JSON is not valid at the moment. Fix it in the JSON view to use the form.</MessageBarBody>
+        </MessageBar>
+      )}
+      {view === "json" && (
+        <Field label="Specification (JSON)">
+          <Textarea
+            className={styles.editor}
+            textarea={{ className: styles.editor, spellCheck: false, readOnly: !canEdit }}
+            value={text}
+            resize="vertical"
+            onChange={(_, data) => update({ text: data.value })}
+          />
+        </Field>
+      )}
       {canEdit && (
         <div className={styles.actions}>
           <Field label="Change summary" className={styles.summary} hint="Shown in the revision history. Optional.">
@@ -184,7 +218,14 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, dr
           <Button appearance="primary" onClick={save} disabled={busy !== null || !dirty}>
             {busy === "save" ? "Saving…" : "Save revision"}
           </Button>
-          <Button appearance="subtle" onClick={() => onDraftChange(null)} disabled={busy !== null || draft === null}>
+          <Button
+            appearance="subtle"
+            onClick={() => {
+              onDraftChange(null);
+              setDiscards((n) => n + 1);
+            }}
+            disabled={busy !== null || draft === null}
+          >
             Discard changes
           </Button>
         </div>

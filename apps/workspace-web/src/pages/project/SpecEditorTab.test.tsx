@@ -17,6 +17,7 @@ function setEditor(value: string) {
 
 async function openEditor() {
   renderAt(`/projects/${project.id}/specification`);
+  await userEvent.click(await screen.findByRole("tab", { name: "JSON" }));
   await screen.findByRole("textbox", { name: "Specification (JSON)" });
 }
 
@@ -146,6 +147,7 @@ describe("SpecEditorTab", () => {
     setEditor(edited);
     await userEvent.click(screen.getByRole("tab", { name: "Overview" }));
     await userEvent.click(screen.getByRole("tab", { name: "Specification" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "JSON" }));
     expect(editor().value).toBe(edited);
     await userEvent.click(screen.getByRole("button", { name: "Discard changes" }));
     expect(editor().value).not.toBe(edited);

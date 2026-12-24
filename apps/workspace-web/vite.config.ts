@@ -39,5 +39,12 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.{ts,tsx}"],
     css: false,
+    coverage: {
+      include: ["src/**"],
+      exclude: ["src/api/schema.d.ts", "src/test/**"],
+      reporter: ["text-summary"],
+      // A floor, a little under today's numbers: raise it when they rise.
+      thresholds: { lines: 85, branches: 79, functions: 76 },
+    },
   },
 });

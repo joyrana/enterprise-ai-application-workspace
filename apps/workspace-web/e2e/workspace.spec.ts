@@ -317,3 +317,50 @@ test("screen-design proposals are reviewed, applied and appear in the Screens ta
   ).toBeVisible();
   await expectNoSeriousA11yViolations(page, "proposed screen preview");
 });
+
+test("someone who does not write JSON adds a data entity and an access rule", async ({ page }) => {
+  await page.goto("/projects");
+  await page.getByRole("button", { name: "New project" }).click();
+  await page.getByRole("textbox", { name: /Name/ }).fill(`E2E form ${Date.now()}`);
+  await page.getByRole("button", { name: "Create project" }).click();
+  await page.getByRole("tab", { name: "Specification" }).click();
+  const projectId = new URL(page.url()).pathname.split("/")[2];
+  const section = page.getByRole("combobox", { name: "Section" });
+
+  await section.selectOption("roles");
+  await page.getByRole("button", { name: "Add to roles" }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Claims clerk");
+
+  await section.selectOption("entities");
+  await page.getByRole("button", { name: "Add to data entities" }).click();
+  await page.getByRole("textbox", { name: "Name" }).fill("Claim");
+  await page.getByRole("button", { name: "Add to fields" }).click();
+  await page.getByRole("group", { name: "Untitled" }).getByRole("textbox", { name: "Name" }).fill("Amount paid");
+  const field = page.getByRole("group", { name: "amount-paid" });
+  await field.getByRole("combobox", { name: "Type" }).selectOption("money");
+  await expectNoSeriousA11yViolations(page, "form editor");
+
+  await section.selectOption("authorization");
+  await page.getByRole("button", { name: "Add to access rules" }).click();
+  await page.getByRole("combobox", { name: "Role" }).selectOption({ label: "Claims clerk (claims-clerk)" });
+  await page.getByRole("combobox", { name: "Resource" }).selectOption({ label: "Claim (claim)" });
+  await page.getByRole("checkbox", { name: "read" }).check();
+  await page.getByRole("checkbox", { name: /^Confirmed/ }).check();
+  await page.getByRole("button", { name: "Save revision" }).click();
+  await expect(page.getByLabel("Revision 2")).toBeVisible();
+
+  const saved = await page.request.get(`/api/v1/projects/${projectId}/spec`, { headers: DEV_HEADERS });
+  const { spec } = (await saved.json()) as { spec: Record<string, unknown[]> };
+  expect(spec.entities).toMatchObject([
+    { id: "claim", name: "Claim", status: "proposed", fields: [{ name: "amount-paid", type: "money" }] },
+  ]);
+  // The server records who confirmed it, whatever the browser sent.
+  expect(spec.authorization).toMatchObject([
+    { role_id: "claims-clerk", resource: "claim", actions: ["read"], status: "confirmed", confirmed_by: "demo-user" },
+  ]);
+  // And the rule reaches the generated app.
+  const file = await page.request.get(`/api/v1/projects/${projectId}/code/file?path=src/access.ts`, {
+    headers: DEV_HEADERS,
+  });
+  expect(((await file.json()) as { content: string }).content).toContain('read: ["claims-clerk"]');
+});

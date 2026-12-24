@@ -27,6 +27,7 @@
 | [0023](0023-deployment.md) | Deployment: two images, Compose or Helm, builds on their own host | Accepted |
 | [0024](0024-observability-and-limits.md) | Metrics, traces and limits | Accepted |
 | [0025](0025-access-and-data-in-generated-apps.md) | Access rules, sign-in and data safety in generated apps | Accepted |
+| [0026](0026-release-quality.md) | Release checks, signed images and a form editor | Accepted |
 
 Template: context → decision → consequences. Superseding an ADR means adding a new one and
 marking the old one "Superseded by ADR-NNNN", never rewriting history.

@@ -1,6 +1,6 @@
 # The web app as static files behind nginx, which also forwards /api to the API.
 #   docker build -f deploy/docker/web.Dockerfile -t workspace-web .
-FROM node:22.12.0-bookworm-slim@sha256:35531c52ce27b6575d69755c73e65d4468dba93a25644eed56dc12879cae9213 AS build
+FROM node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /src/apps/workspace-web
 COPY apps/workspace-web/package.json apps/workspace-web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
