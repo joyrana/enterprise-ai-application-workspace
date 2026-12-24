@@ -14,8 +14,9 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { type ReactNode, useEffect, useState } from "react";
-import { ApiError, api } from "../api/client";
+import { ApiError, api, type DeletedProjects } from "../api/client";
 import { ProblemMessage } from "../components/ProblemMessage";
+import { formatDateTime } from "../format";
 import { useAsync } from "../hooks/useAsync";
 
 const useStyles = makeStyles({
@@ -158,6 +159,40 @@ function note(version: number, updatedBy?: string | null): string {
   return updatedBy ? `Version ${version}, last changed by ${updatedBy}.` : `Version ${version}.`;
 }
 
+/** Deleted projects can be restored until retention removes them (ADR-0022). */
+function DeletedProjectsSection() {
+  const styles = useStyles();
+  const { state, reload } = useAsync<DeletedProjects>((signal) => api.listDeletedProjects(signal), "deleted-projects");
+  const [error, setError] = useState<unknown>(null);
+  const restore = (id: string) => api.restoreProject(id).then(reload, setError);
+  return (
+    <section className={styles.section} aria-labelledby="deleted-heading">
+      <Subtitle1 as="h2" id="deleted-heading">
+        Deleted projects
+      </Subtitle1>
+      {state.status === "loading" && <Spinner size="tiny" label="Loading deleted projects" />}
+      {state.status === "error" && <ProblemMessage error={state.error} onRetry={reload} />}
+      {state.status === "success" && state.data.items.length === 0 && <Body1>None that can still be restored.</Body1>}
+      {state.status === "success" && state.data.items.length > 0 && (
+        <ul className={styles.list}>
+          {state.data.items.map((p) => (
+            <li key={p.id}>
+              {p.name}{" "}
+              <Caption1>
+                deleted {p.deleted_at ? formatDateTime(p.deleted_at) : ""} by {p.deleted_by}
+              </Caption1>{" "}
+              <Button size="small" aria-label={`Restore ${p.name}`} onClick={() => void restore(p.id)}>
+                Restore
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {error !== null && <ProblemMessage error={error} />}
+    </section>
+  );
+}
+
 /** Organization policies (ADR-0018) and brand themes; only organization admins can change them. */
 export function OrganizationPage() {
   const styles = useStyles();
@@ -220,6 +255,7 @@ export function OrganizationPage() {
           return { version: t.version, value: t.themes, note: note(t.version) };
         }}
       />
+      <DeletedProjectsSection />
     </div>
   );
 }

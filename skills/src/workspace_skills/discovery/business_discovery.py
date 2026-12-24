@@ -26,7 +26,15 @@ from skill_sdk import (
     SkillManifest,
     SkillOutput,
 )
-from workspace_skills.common import model_info, read_message, require_provider, summarize, wrap_user_text
+from workspace_skills.common import (
+    model_info,
+    read_message,
+    require_provider,
+    spec_block,
+    summarize,
+    with_spec_notice,
+    wrap_user_text,
+)
 
 PROMPT_VERSION = "business-discovery@2"  # @2: security note after flagged requests
 
@@ -97,11 +105,11 @@ def build_messages(spec: ApplicationSpec, description: str) -> list[Message]:
     system = resources.files(__package__).joinpath("prompts/business_discovery_v1.md").read_text(encoding="utf-8")
     known = "\n".join(_known_facts(spec))
     user = (
-        f"Already known (do not ask about these):\n{known}\n\n"
+        f"Already known (do not ask about these):\n{spec_block('known_facts', known)}\n\n"
         f"{wrap_user_text(description, tag='user_description')}\n\n"
         "Propose the structured understanding now."
     )
-    return [Message(role="system", content=system), Message(role="user", content=user)]
+    return [Message(role="system", content=system), Message(role="user", content=with_spec_notice(user, spec))]
 
 
 def _norm(text: str) -> str:

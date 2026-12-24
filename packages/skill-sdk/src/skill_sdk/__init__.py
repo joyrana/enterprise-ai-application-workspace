@@ -15,7 +15,19 @@ from .commands import (
 from .ids import IdAllocator, slugify
 from .registry import RegistryError, SkillRegistry, unmet_preconditions
 from .router import NONE, ROUTER_PROMPT_VERSION, RouteDecision, RoutingError, SkillRouter, lexical_choice
-from .safety import DETECTOR_VERSION, EchoFlag, ScanReport, Signal, SignalKind, flag_echoes, scan_text, untrusted_notice
+from .safety import (
+    DETECTOR_VERSION,
+    EchoFlag,
+    ScanReport,
+    Signal,
+    SignalKind,
+    SpecSignal,
+    flag_echoes,
+    scan_spec,
+    scan_text,
+    spec_notice,
+    untrusted_notice,
+)
 from .skill import Category, RetryPolicy, Risk, Skill, SkillContext, SkillManifest, SkillOutput
 
 __all__ = [
@@ -48,11 +60,14 @@ __all__ = [
     "SkillRegistry",
     "SkillRouter",
     "SpecCommand",
+    "SpecSignal",
     "apply_commands",
     "flag_echoes",
     "lexical_choice",
+    "scan_spec",
     "scan_text",
     "slugify",
+    "spec_notice",
     "unmet_preconditions",
     "untrusted_notice",
 ]

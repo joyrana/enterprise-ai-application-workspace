@@ -11,6 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 from model_gateway import Capabilities, CircuitBreaker, ErrorKind, FakeProvider, ModelError
 from workspace_api.ai import ModelRuntime
@@ -237,11 +238,10 @@ def test_not_an_application_request(
 
 
 def test_active_run_limit_per_tenant(
-    app: FastAPI, client: TestClient, project: dict[str, Any], ai: Callable[..., FakeProvider]
+    admin_engine: Engine, app: FastAPI, client: TestClient, project: dict[str, Any], ai: Callable[..., FakeProvider]
 ) -> None:
     ai(ANSWER)
-    engine = app.state.db.engine
-    with engine.begin() as conn:
+    with admin_engine.begin() as conn:
         for _ in range(3):
             conn.execute(
                 text(
@@ -256,10 +256,12 @@ def test_active_run_limit_per_tenant(
     assert response.json()["type"] == "urn:workspace:error:too-many-active-runs"
 
 
-def test_interrupted_runs_are_marked_failed(app: FastAPI, client: TestClient, project: dict[str, Any]) -> None:
+def test_interrupted_runs_are_marked_failed(
+    admin_engine: Engine, app: FastAPI, client: TestClient, project: dict[str, Any]
+) -> None:
     run_id = str(uuid.uuid4())
     old = datetime.now(UTC) - timedelta(hours=1)
-    with app.state.db.engine.begin() as conn:
+    with admin_engine.begin() as conn:
         conn.execute(
             text(
                 "INSERT INTO workflow_runs (id, tenant_id, project_id, skill_id, skill_version, status, input, "
@@ -585,7 +587,13 @@ def test_benign_run_records_a_clean_scan(
     created = start(client, project["id"], message="Configure adjustments and approve risky transactions").json()
     assert created["safety"]["risk"] == "none"
     run = client.get(f"/api/v1/projects/{project['id']}/runs/{created['id']}").json()
-    assert run["safety"] == {"detector": "injection-scan@1", "risk": "none", "signals": [], "flagged_proposals": []}
+    assert run["safety"] == {
+        "detector": "injection-scan@1",
+        "risk": "none",
+        "signals": [],
+        "flagged_proposals": [],
+        "spec_signals": [],
+    }
     assert "Security note:" not in provider.requests[0][1].content
 
 

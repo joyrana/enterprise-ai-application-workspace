@@ -26,7 +26,7 @@ def main() -> int:
     spec = load_spec(json.loads(EXAMPLE.read_text(encoding="utf-8")))
     db = Database(Settings.from_env(serves_requests=False).database_url)
     try:
-        session = next(db.session())
+        session = db.new_session(DEMO.tenant_id)
         created = service.create_project(
             session,
             DEMO,

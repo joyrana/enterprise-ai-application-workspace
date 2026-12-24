@@ -16,26 +16,28 @@ import logging
 import os
 import socket
 import threading
+import time
 from pathlib import Path
 
 from skill_sdk import SkillRegistry
 from workspace_skills import default_registry
 
-from . import runs
+from . import retention, runs
 from .ai import ModelRuntime
 from .config import RunExecution, Settings
-from .db import Database
+from .db import ALL_TENANTS, Database
 from .logs import configure_logging
 from .worker_loop import poll, stop_on_signals
 
 log = logging.getLogger("workspace_api.run_worker")
 
 SWEEP_S = 15.0
+RETENTION_S = 3600.0
 
 
 def step(db: Database, worker: str, runtime: ModelRuntime, registry: SkillRegistry) -> bool:
     """Execute one run, if any is waiting."""
-    with db.new_session() as session:
+    with db.new_session(ALL_TENANTS) as session:
         claim = runs.claim_next(session, worker)
     if claim is None:
         return False
@@ -43,8 +45,24 @@ def step(db: Database, worker: str, runtime: ModelRuntime, registry: SkillRegist
     return True
 
 
+class Sweeper:
+    """Regular upkeep: abandoned runs every time, retention every hour."""
+
+    def __init__(self, db: Database, registry: SkillRegistry, policy: retention.RetentionPolicy) -> None:
+        self._db, self._registry, self._policy = db, registry, policy
+        self._retention_due = 0.0
+
+    def __call__(self) -> bool:
+        sweep(self._db, self._registry)
+        if time.monotonic() >= self._retention_due:
+            with self._db.new_session(ALL_TENANTS) as session:
+                retention.apply(session, self._policy)
+            self._retention_due = time.monotonic() + RETENTION_S
+        return False
+
+
 def sweep(db: Database, registry: SkillRegistry) -> bool:
-    with db.new_session() as session:
+    with db.new_session(ALL_TENANTS) as session:
         failed = runs.fail_abandoned(session, registry)
     if failed:
         log.warning("runs abandoned after repeated worker failures", extra={"count": failed})
@@ -68,6 +86,7 @@ def main(argv: list[str] | None = None) -> int:
     if runtime is None:
         log.error("no model is configured: set MODEL_PROFILE and MODEL_ID for the run worker")
         return 2
+    policy = retention.RetentionPolicy.from_env()
     registry = default_registry()
     # Each running slot uses a connection only while claiming, renewing or storing a result.
     db = Database(settings.database_url, run_execution=RunExecution.WORKER, pool_size=args.concurrency + 2)
@@ -92,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         ]
         for thread in threads:
             thread.start()
-        poll(lambda: sweep(db, registry), stop, idle_s=SWEEP_S, alive_file=args.alive_file)
+        poll(Sweeper(db, registry, policy), stop, idle_s=SWEEP_S, alive_file=args.alive_file)
         log.info("run worker draining", extra={"worker": worker})
         for thread in threads:
             thread.join(args.drain)

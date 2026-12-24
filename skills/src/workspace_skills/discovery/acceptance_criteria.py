@@ -24,7 +24,9 @@ from workspace_skills.common import (
     norm,
     read_message,
     require_provider,
+    spec_block,
     summarize,
+    with_spec_notice,
     wrap_user_text,
 )
 
@@ -78,11 +80,11 @@ def build_messages(spec: ApplicationSpec, targets: list[FunctionalRequirement], 
         lines.append(line)
     user = (
         f"Confirmed context:\n{confirmed_context(spec)}\n\n"
-        f"<requirements>\n{chr(10).join(lines)}\n</requirements>\n\n"
+        f"{spec_block('requirements', chr(10).join(lines))}\n\n"
         f"{wrap_user_text(message or 'Write acceptance criteria for these requirements.')}"
     )
     system = load_prompt(__package__ or "workspace_skills.discovery", "acceptance_criteria_v1.md")
-    return [Message(role="system", content=system), Message(role="user", content=user)]
+    return [Message(role="system", content=system), Message(role="user", content=with_spec_notice(user, spec))]
 
 
 def to_proposals(spec: ApplicationSpec, targets: list[FunctionalRequirement], answer: CriteriaAnswer) -> list[AddItem]:

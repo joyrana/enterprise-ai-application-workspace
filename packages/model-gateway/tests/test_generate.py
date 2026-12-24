@@ -130,7 +130,7 @@ def test_cost_only_with_configured_prices() -> None:
         (True, "confidential", False),
         (True, "restricted", False),
         (True, "internal", True),
-        (True, None, True),
+        (True, None, False),
         (False, "restricted", True),
     ],
 )

@@ -56,6 +56,7 @@ export type OrgThemes = Json<paths["/api/v1/org/design-systems"]["get"]["respons
 export type PolicyReport = Json<paths["/api/v1/projects/{project_id}/policy"]["get"]["responses"][200]>;
 export type ProjectRole = Project["my_role"];
 export type MemberList = Json<paths["/api/v1/projects/{project_id}/members"]["get"]["responses"][200]>;
+export type DeletedProjects = Json<paths["/api/v1/org/deleted-projects"]["get"]["responses"][200]>;
 export type OrgAccess = Json<paths["/api/v1/org/access"]["get"]["responses"][200]>;
 export type UpgradeResult = Json<paths["/api/v1/projects/{project_id}/code/upgrade"]["post"]["responses"][200]>;
 
@@ -253,6 +254,18 @@ export const api = {
         headers: { "If-Match": `"v${version}"` },
       })
     ).data;
+  },
+
+  async deleteProject(projectId: string, name: string): Promise<void> {
+    await request<unknown>(`/api/v1/projects/${enc(projectId)}${query({ confirm_name: name })}`, { method: "DELETE" });
+  },
+
+  async listDeletedProjects(signal?: AbortSignal): Promise<DeletedProjects> {
+    return (await request<DeletedProjects>("/api/v1/org/deleted-projects", { signal })).data;
+  },
+
+  async restoreProject(projectId: string): Promise<void> {
+    await request<unknown>(`/api/v1/org/deleted-projects/${enc(projectId)}/restore`, { method: "POST" });
   },
 
   async listMembers(projectId: string, signal?: AbortSignal): Promise<MemberList> {

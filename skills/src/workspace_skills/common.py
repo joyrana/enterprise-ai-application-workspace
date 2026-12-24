@@ -7,7 +7,7 @@ from typing import Any
 
 from appspec import ApplicationSpec, FactStatus
 from model_gateway import ErrorKind, ModelError, ModelProvider, StructuredResult
-from skill_sdk import AddItem, AddOpenQuestion, SetFact, SkillContext, scan_text, untrusted_notice
+from skill_sdk import AddItem, AddOpenQuestion, SetFact, SkillContext, scan_text, spec_notice, untrusted_notice
 
 MAX_MESSAGE_CHARS = 8000
 
@@ -65,6 +65,17 @@ def wrap_user_text(text: str, tag: str = "user_message") -> str:
     block = f"<{tag}>\n{safe}\n</{tag}>"
     notice = untrusted_notice(scan_text(text))
     return f"{block}\n\n{notice}" if notice else block
+
+
+def spec_block(tag: str, body: str) -> str:
+    """Quote specification text for a prompt. Nothing inside it can close the block early."""
+    return f"<{tag}>\n{body.replace('</', '< /')}\n</{tag}>"
+
+
+def with_spec_notice(prompt: str, spec: ApplicationSpec) -> str:
+    """Append a security note, outside the data, when the specification contains instructions."""
+    notice = spec_notice(spec)
+    return f"{prompt}\n\n{notice}" if notice else prompt
 
 
 def confirmed_context(spec: ApplicationSpec) -> str:

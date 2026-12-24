@@ -9,6 +9,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 from sqlalchemy.exc import DBAPIError
 
 pytestmark = pytest.mark.db
@@ -189,9 +190,11 @@ def test_audit_trail_records_changes(
     assert events[0]["details"]["change_summary"] == "Discovery"
 
 
-def test_revisions_are_immutable_in_the_database(app: FastAPI, client: TestClient, make_project: MakeProject) -> None:
+def test_revisions_are_immutable_in_the_database(
+    admin_engine: Engine, client: TestClient, make_project: MakeProject
+) -> None:
     make_project()
-    with pytest.raises(DBAPIError, match="immutable"), app.state.db.engine.begin() as conn:
+    with pytest.raises(DBAPIError, match="immutable"), admin_engine.begin() as conn:
         conn.execute(text("UPDATE spec_revisions SET change_summary = 'tampered'"))
 
 

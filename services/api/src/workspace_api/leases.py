@@ -20,7 +20,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, func, select, text, update
 from sqlalchemy.orm import Session
 
-from .db import Build, Database, WorkflowRun
+from .db import ALL_TENANTS, Build, Database, WorkflowRun
 
 log = logging.getLogger("workspace_api.leases")
 
@@ -81,7 +81,7 @@ def heartbeat(
             if stop.wait(interval_s):
                 return
             try:
-                with db.new_session() as session:
+                with db.new_session(ALL_TENANTS) as session:
                     renewed = session.execute(
                         update(model).where(held(model, claim)).values(lease_expires_at=func.now() + LEASE)
                     )

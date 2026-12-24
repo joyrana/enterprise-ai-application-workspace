@@ -13,7 +13,7 @@ from alembic.config import Config
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
-from sqlalchemy.engine import make_url
+from sqlalchemy.engine import Engine, make_url
 
 from workspace_api.app import create_app
 from workspace_api.config import Environment, Settings
@@ -35,14 +35,25 @@ def _base_url() -> str:
     return url
 
 
+#: The tests run as an ordinary role that owns its database, as a deployment does, so row-level
+#: security applies to every one of them. (Superusers bypass it.)
+APP_ROLE = "workspace_test_app"
+APP_PASSWORD = "not-a-secret"
+
+
 def create_temp_database() -> str:
     base = _base_url()
     name = f"workspace_test_{uuid.uuid4().hex[:12]}"
     admin = create_engine(base, isolation_level="AUTOCOMMIT")
     with admin.connect() as conn:
-        conn.execute(text(f'CREATE DATABASE "{name}"'))
+        conn.execute(text("SELECT pg_advisory_lock(7301)"))  # parallel test runs share the role
+        if not conn.scalar(text("SELECT 1 FROM pg_roles WHERE rolname = :role"), {"role": APP_ROLE}):
+            conn.execute(text(f"CREATE ROLE {APP_ROLE} LOGIN PASSWORD '{APP_PASSWORD}'"))
+        conn.execute(text("SELECT pg_advisory_unlock(7301)"))
+        conn.execute(text(f'CREATE DATABASE "{name}" OWNER {APP_ROLE}'))
     admin.dispose()
-    return make_url(base).set(database=name).render_as_string(hide_password=False)
+    url = make_url(base).set(database=name, username=APP_ROLE, password=APP_PASSWORD)
+    return url.render_as_string(hide_password=False)
 
 
 def drop_temp_database(url: str) -> None:
@@ -101,6 +112,14 @@ def app(database_url: str) -> Iterator[FastAPI]:
                 "RESTART IDENTITY CASCADE"
             )
         )
+    engine.dispose()
+
+
+@pytest.fixture
+def admin_engine(database_url: str) -> Iterator[Engine]:
+    """A superuser connection for arranging rows directly. It bypasses row-level security."""
+    engine = create_engine(make_url(_base_url()).set(database=make_url(database_url).database))
+    yield engine
     engine.dispose()
 
 

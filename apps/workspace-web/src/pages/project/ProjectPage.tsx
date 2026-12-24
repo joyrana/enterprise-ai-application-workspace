@@ -114,7 +114,9 @@ export function ProjectPage() {
       </TabList>
       <section className={styles.panel} aria-label={TABS.find((t) => t.id === selected)?.label}>
         {selected === "overview" && <OverviewTab revision={revision} />}
-        {selected === "discovery" && <DiscoveryTab projectId={projectId} etag={etag} onApplied={onSaved} />}
+        {selected === "discovery" && (
+          <DiscoveryTab projectId={projectId} revision={revision} etag={etag} onApplied={onSaved} />
+        )}
         {selected === "specification" && (
           <SpecEditorTab
             key={etag}
@@ -133,7 +135,7 @@ export function ProjectPage() {
         {selected === "screens" && <ScreensTab projectId={projectId} revision={revision.revision} />}
         {selected === "code" && <CodeTab projectId={projectId} revision={revision.revision} />}
         {selected === "history" && <HistoryTab key={historyKey} projectId={projectId} />}
-        {selected === "members" && <MembersTab projectId={projectId} />}
+        {selected === "members" && <MembersTab projectId={projectId} projectName={spec.metadata.name} />}
         {selected === "audit" && <AuditTab key={historyKey} projectId={projectId} />}
       </section>
     </ProjectRoleContext.Provider>

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Iterator
 from typing import Annotated, Any
@@ -15,11 +16,11 @@ from appspec import ApplicationSpec, json_schema
 from design_system import DesignSystemContract
 from skill_sdk import SkillRegistry
 
-from . import access, access_admin, builds, code, impact, org, runs, service, themes, ui, upgrade, workflows
+from . import access, access_admin, builds, code, deletion, impact, org, runs, service, themes, ui, upgrade, workflows
 from .access import Role
 from .ai import ModelRuntime
 from .auth import CurrentPrincipal, Principal
-from .config import RunExecution, Settings
+from .config import Environment, RunExecution, Settings
 from .errors import Problem
 from .schemas import (
     MAX_REVISION,
@@ -33,6 +34,8 @@ from .schemas import (
     CodeDiff,
     CodeFile,
     CodeManifest,
+    DeletedProject,
+    DeletedProjectList,
     DesignSystemList,
     Health,
     ImpactReport,
@@ -68,12 +71,23 @@ from .schemas import (
     WorkflowPage,
 )
 
+log = logging.getLogger("workspace_api.routes")
 
-def get_session(request: Request) -> Iterator[Session]:
-    yield from request.app.state.db.session()
+
+def get_session(request: Request, principal: CurrentPrincipal) -> Iterator[Session]:
+    """A session confined to the caller's tenant by the database itself."""
+    with request.app.state.db.new_session(principal.tenant_id) as session:
+        yield session
+
+
+def get_probe_session(request: Request) -> Iterator[Session]:
+    """A session that sees no tenant's rows, for health checks."""
+    with request.app.state.db.new_session("") as session:
+        yield session
 
 
 DbSession = Annotated[Session, Depends(get_session)]
+ProbeSession = Annotated[Session, Depends(get_probe_session)]
 ProjectId = Annotated[uuid.UUID, Path(description="Project identifier.")]
 Limit = Annotated[int, Query(ge=1, le=100, description="Page size.")]
 Cursor = Annotated[str | None, Query(max_length=512, description="Opaque cursor from a previous page.")]
@@ -101,9 +115,13 @@ def healthz() -> Health:
 
 
 @ops.get("/readyz", response_model=Health, summary="Readiness (database reachable)", responses={503: _PROBLEM})
-def readyz(session: DbSession, response: Response) -> Health:
+def readyz(request: Request, session: ProbeSession, response: Response) -> Health:
     try:
         session.execute(text("SELECT 1"))
+        settings: Settings = request.app.state.settings
+        if settings.environment is Environment.PRODUCTION and not request.app.state.db.isolates_tenants():
+            log.error("the database role ignores row-level security; use a role without SUPERUSER or BYPASSRLS")
+            raise RuntimeError("tenant isolation is off")
     except Exception:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
         return Health(status="unavailable")
@@ -868,3 +886,58 @@ def put_org_access(
     version = access_admin.put_settings(session, principal, if_match, body.access)
     response.headers["ETag"] = f'"v{version}"'
     return OrgAccessOut(version=version, access=body.access)
+
+
+# --------------------------------------------------------------------------- deletion and audit (ADR-0022)
+
+
+@api.delete(
+    "/projects/{project_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["projects"],
+    summary="Delete a project (project admin); an organization admin can restore it for a limited time",
+)
+def delete_project(
+    project_id: ProjectId,
+    principal: CurrentPrincipal,
+    session: DbSession,
+    confirm_name: Annotated[str, Query(max_length=200, description="The project's exact name, as confirmation.")],
+) -> None:
+    deletion.delete_project(session, principal, project_id, confirm_name)
+
+
+@api.get(
+    "/org/deleted-projects",
+    response_model=DeletedProjectList,
+    tags=["organization"],
+    summary="Deleted projects that can still be restored (org-admin role)",
+)
+def list_deleted_projects(principal: CurrentPrincipal, session: DbSession) -> DeletedProjectList:
+    return DeletedProjectList(
+        items=[
+            DeletedProject(id=p.id, name=p.name, deleted_at=p.deleted_at, deleted_by=p.deleted_by)
+            for p in deletion.list_deleted(session, principal)
+        ]
+    )
+
+
+@api.post(
+    "/org/deleted-projects/{project_id}/restore",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["organization"],
+    summary="Restore a deleted project (org-admin role)",
+)
+def restore_project(project_id: ProjectId, principal: CurrentPrincipal, session: DbSession) -> None:
+    deletion.restore(session, principal, project_id)
+
+
+@api.get(
+    "/org/audit",
+    response_model=AuditPage,
+    tags=["audit"],
+    summary="The organization's whole audit trail, including deleted projects (org-admin role)",
+)
+def list_org_audit(
+    principal: CurrentPrincipal, session: DbSession, limit: Limit = 50, cursor: Cursor = None
+) -> AuditPage:
+    return service.list_org_audit(session, principal, limit, cursor)

@@ -32,7 +32,9 @@ from workspace_skills.common import (
     norm,
     read_message,
     require_provider,
+    spec_block,
     summarize,
+    with_spec_notice,
     wrap_user_text,
 )
 
@@ -93,14 +95,14 @@ def build_messages(spec: ApplicationSpec, message: str) -> list[Message]:
     existing = "\n".join(f'- "{s.name}"' for s in spec.screens) or "- (none yet)"
     user = (
         f"Confirmed context:\n{confirmed_context(spec)}\n\n"
-        f"<requirements>\n{reqs}\n</requirements>\n\n"
-        f"<personas>\n{personas}\n</personas>\n\n"
-        f"<entities>\n{entities}\n</entities>\n\n"
-        f"<existing_screens>\n{existing}\n</existing_screens>\n\n"
+        f"{spec_block('requirements', reqs)}\n\n"
+        f"{spec_block('personas', personas)}\n\n"
+        f"{spec_block('entities', entities)}\n\n"
+        f"{spec_block('existing_screens', existing)}\n\n"
         f"{wrap_user_text(message or 'Propose the screens this application needs.')}"
     )
     system = load_prompt(__package__ or "workspace_skills.experience", "screen_design_v1.md")
-    return [Message(role="system", content=system), Message(role="user", content=user)]
+    return [Message(role="system", content=system), Message(role="user", content=with_spec_notice(user, spec))]
 
 
 def to_proposals(spec: ApplicationSpec, answer: ScreensAnswer) -> list[AddItem]:

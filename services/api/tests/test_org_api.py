@@ -9,7 +9,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from workspace_api.db import AuditEvent
+from workspace_api.db import ALL_TENANTS, AuditEvent
 
 pytestmark = pytest.mark.db
 
@@ -108,7 +108,7 @@ def test_findings_warn_or_block_generation_builds_and_upgrades(
 
 def test_policies_are_tenant_scoped_and_audited(client: TestClient, app: FastAPI, pid: str) -> None:
     assert save(client, [{"id": "small", "kind": "max-form-fields", "max": 1}], 0).status_code == 200
-    session = app.state.db.new_session()
+    session = app.state.db.new_session(ALL_TENANTS)
     try:
         event = session.scalars(select(AuditEvent).where(AuditEvent.action == "org.policies.updated")).one()
     finally:
