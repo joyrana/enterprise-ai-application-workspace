@@ -744,7 +744,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Readiness (database reachable) */
+        /** Readiness (database reachable and migrated) */
         get: operations["readyz_readyz_get"];
         put?: never;
         post?: never;

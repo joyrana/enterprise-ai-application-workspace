@@ -114,10 +114,15 @@ def healthz() -> Health:
     return Health(status="ok")
 
 
-@ops.get("/readyz", response_model=Health, summary="Readiness (database reachable)", responses={503: _PROBLEM})
+@ops.get(
+    "/readyz", response_model=Health, summary="Readiness (database reachable and migrated)", responses={503: _PROBLEM}
+)
 def readyz(request: Request, session: ProbeSession, response: Response) -> Health:
     try:
         session.execute(text("SELECT 1"))
+        if not request.app.state.db.schema_is_current():
+            log.error("the database schema is older than this version; run the migrations")
+            raise RuntimeError("migrations have not run")
         settings: Settings = request.app.state.settings
         if settings.environment is Environment.PRODUCTION and not request.app.state.db.isolates_tenants():
             log.error("the database role ignores row-level security; use a role without SUPERUSER or BYPASSRLS")

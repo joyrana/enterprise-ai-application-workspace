@@ -51,6 +51,9 @@ def create_app(
             "`X-Dev-Tenant` and `X-Dev-User` headers instead."
         ),
         lifespan=lifespan,
+        docs_url="/docs" if settings.api_docs else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if settings.api_docs else None,
     )
     app.state.db = db
     app.state.settings = settings

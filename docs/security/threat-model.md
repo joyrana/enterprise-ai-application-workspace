@@ -33,7 +33,7 @@ execution) adds the next major trust boundary.
 | Oversized / malicious payloads | 1 MiB body limit (also for chunked bodies); strict schemas reject unknown fields; string length limits | Deeply nested JSON within the limit is bounded by schema shape but not by explicit depth limits |
 | Injection | SQLAlchemy parameterized queries; no raw SQL with user input; no `dangerouslySetInnerHTML` (lint rule); React escapes output | — |
 | Information leakage in errors/logs | RFC 9457 responses without stack traces; access logs record method, path, status, latency and request id only; settings repr redacts passwords | — |
-| Clickjacking / MIME sniffing | `X-Frame-Options: DENY`, `nosniff`, `no-store`, `no-referrer` on all responses | A Content-Security-Policy for the web app is added with the production web deployment |
+| Clickjacking / MIME sniffing | `X-Frame-Options: DENY`, `nosniff`, `no-store`, `no-referrer` on all responses | Content-Security-Policy without inline scripts (ADR-0023); inline styles are allowed because Fluent UI needs them |
 | CORS misuse | Off by default (dev proxy keeps same origin); explicit origins only; `*` refused | — |
 | Secret leakage in the repo | `.env` git-ignored, placeholders only in `.env.example`, gitleaks scans full history in CI | — |
 | Supply-chain attacks | Lockfiles, `npm ci` / `uv sync --locked`, pip-audit, npm audit, dependency review, SHA-pinned actions, checksum-verified gitleaks download | Compromised upstream release within allowed ranges before advisories exist |

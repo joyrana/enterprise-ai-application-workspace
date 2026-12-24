@@ -400,6 +400,7 @@ every PR (`cd apps/workspace-web && npm run e2e` locally, with the API and
 - [Implementation status, verified results and known limitations](docs/status.md)
 - [Evaluation protocol: claims, metrics, thresholds](docs/evaluation/protocol.md)
 - [Milestone 0 assessment and acceptance criteria](docs/assessment/milestone-0.md)
+- [How to deploy](docs/operations/deploy.md) and [back up](docs/operations/backup-and-restore.md)
 - [Architecture overview](docs/architecture/overview.md)
 - [Architecture decision records](docs/adr/README.md)
 - [Threat model](docs/security/threat-model.md)

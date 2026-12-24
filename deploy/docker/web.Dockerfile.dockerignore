@@ -1,0 +1,8 @@
+**
+!apps/workspace-web
+!deploy/docker/nginx.conf.template
+apps/workspace-web/node_modules
+apps/workspace-web/dist
+apps/workspace-web/.generated
+apps/workspace-web/test-results
+apps/workspace-web/playwright-report

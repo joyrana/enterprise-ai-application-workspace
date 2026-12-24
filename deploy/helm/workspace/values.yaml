@@ -1,0 +1,72 @@
+# The chart does not install PostgreSQL. Use a managed one, with an ordinary application role:
+# the API is not ready with a role that is a superuser or has BYPASSRLS (ADR-0022).
+
+image:
+  # Pin a digest in production: api@sha256:...
+  api: workspace-api:local
+  web: workspace-web:local
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Name of an existing Secret. Required key: DATABASE_URL
+# (postgresql+psycopg://role:password@host/database). Optional keys: MODEL_API_KEY, HF_TOKEN.
+existingSecret: ""
+
+oidc:
+  issuer: ""
+  audience: workspace-api
+  webClientId: ""
+  webScope: openid profile
+  tenantClaim: tenant
+  userClaim: sub
+  rolesClaim: roles
+  # Provider group or role name -> org-admin
+  roleMap: org-admin=org-admin
+  # Origins the page may contact for sign-in. Defaults to the issuer's origin.
+  cspOrigins: ""
+
+model:
+  # hf-router, self-hosted or ollama. Empty: no AI, and no run worker.
+  profile: ""
+  id: ""
+  baseUrl: ""
+  remote: true
+
+retention:
+  deletedProjectDays: 30
+  promptDays: ""
+  auditDays: ""
+
+logLevel: INFO
+# Further environment variables for the API, worker and migrations: [{name: ..., value: ...}]
+extraEnv: []
+
+api:
+  replicas: 2
+  resources:
+    requests: { cpu: 200m, memory: 256Mi }
+    limits: { memory: 768Mi }
+worker:
+  replicas: 2
+  concurrency: 4
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 768Mi }
+web:
+  replicas: 2
+  resources:
+    requests: { cpu: 25m, memory: 32Mi }
+    limits: { memory: 128Mi }
+
+ingress:
+  enabled: false
+  className: ""
+  host: ""
+  annotations: {}
+  tlsSecret: ""
+
+networkPolicy:
+  # Only the web pods may reach the API, and only the ingress may reach the web pods.
+  enabled: true
+  # Who may reach the web pods, as NetworkPolicy peers. Empty: anyone in the cluster.
+  webFrom: []

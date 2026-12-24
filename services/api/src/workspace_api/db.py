@@ -281,6 +281,9 @@ class OrgSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+#: The newest migration this code was written for (tested against the migration history).
+SCHEMA_REVISION = "0011_data_protection"
+
 #: Matches every tenant's rows. Only for workers, retention and verification.
 ALL_TENANTS = "*"
 
@@ -315,6 +318,15 @@ class Database:
         with self.engine.connect() as connection:
             query = "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
             return not connection.scalar(text(query))
+
+    def schema_is_current(self) -> bool:
+        """Whether migrations have run at least up to what this code needs.
+
+        Newer is fine: during a rolling upgrade the old version keeps serving on the new schema.
+        """
+        with self.engine.connect() as connection:
+            version = connection.scalar(text("SELECT version_num FROM alembic_version"))
+        return isinstance(version, str) and version[:4] >= SCHEMA_REVISION[:4]
 
     def dispose(self) -> None:
         self.engine.dispose()

@@ -20,7 +20,7 @@ from pathlib import Path
 from build_runner import SandboxLimits
 
 from . import builds
-from .config import Settings
+from .config import Environment, Settings
 from .db import Database
 from .logs import configure_logging
 from .worker_loop import poll, stop_on_signals
@@ -33,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--once", action="store_true", help="process at most one queued build, then exit")
     parser.add_argument("--poll", type=float, default=2.0, help="seconds between polls when idle")
     parser.add_argument("--image", default=os.environ.get("BUILD_RUNNER_IMAGE", "workspace-build-runner:local"))
+    parser.add_argument("--runtime", default=os.environ.get("BUILD_RUNNER_RUNTIME", ""), help="e.g. runsc (gVisor)")
     parser.add_argument("--timeout", type=float, default=300.0, help="per-build wall-clock limit in seconds")
     parser.add_argument("--alive-file", type=Path, default=None, help="touched while the worker is healthy")
     args = parser.parse_args(argv)
@@ -42,7 +43,9 @@ def main(argv: list[str] | None = None) -> int:
     configure_logging(settings.log_level)
 
     db = Database(settings.database_url)
-    limits = SandboxLimits(timeout_s=args.timeout)
+    limits = SandboxLimits(timeout_s=args.timeout, runtime=args.runtime)
+    if settings.environment is Environment.PRODUCTION and not args.runtime:
+        log.warning("builds share the host kernel; set BUILD_RUNNER_RUNTIME=runsc to isolate them with gVisor")
     worker = f"{socket.gethostname()}:{os.getpid()}"
 
     def step() -> bool:

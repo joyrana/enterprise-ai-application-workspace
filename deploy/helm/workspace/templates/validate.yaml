@@ -1,0 +1,4 @@
+{{- if not .Values.existingSecret }}{{ fail "existingSecret is required: a Secret with the key DATABASE_URL" }}{{ end }}
+{{- if not .Values.oidc.issuer }}{{ fail "oidc.issuer is required" }}{{ end }}
+{{- if not .Values.oidc.webClientId }}{{ fail "oidc.webClientId is required" }}{{ end }}
+{{- if and .Values.ingress.enabled (not .Values.ingress.host) }}{{ fail "ingress.host is required when the ingress is enabled" }}{{ end }}

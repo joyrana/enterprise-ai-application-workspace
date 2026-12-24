@@ -16471,7 +16471,7 @@
             "description": "Service Unavailable"
           }
         },
-        "summary": "Readiness (database reachable)",
+        "summary": "Readiness (database reachable and migrated)",
         "tags": [
           "operations"
         ]
