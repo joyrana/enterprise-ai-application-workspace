@@ -2,6 +2,7 @@ import { Badge, Body1, Caption1, Spinner, Tab, TabList, Title2, makeStyles, toke
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, type SpecRevision } from "../../api/client";
+import { ProjectRoleContext, permissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
 import { RouterLink } from "../../components/RouterLink";
 import { useAsync } from "../../hooks/useAsync";
@@ -9,6 +10,7 @@ import { AuditTab } from "./AuditTab";
 import { CodeTab } from "./CodeTab";
 import { DiscoveryTab } from "./DiscoveryTab";
 import { HistoryTab } from "./HistoryTab";
+import { MembersTab } from "./MembersTab";
 import { OverviewTab } from "./OverviewTab";
 import { ScreensTab } from "./ScreensTab";
 import { SpecEditorTab, type SpecDraft } from "./SpecEditorTab";
@@ -21,6 +23,7 @@ const TABS = [
   { id: "code", label: "Code" },
   { id: "history", label: "History" },
   { id: "audit", label: "Audit" },
+  { id: "members", label: "Members" },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -86,7 +89,7 @@ export function ProjectPage() {
   const spec = revision.spec;
 
   return (
-    <>
+    <ProjectRoleContext.Provider value={permissions(revision.my_role)}>
       <div className={styles.header}>
         <RouterLink to="/projects">Projects</RouterLink>
         <div className={styles.titleRow}>
@@ -130,8 +133,9 @@ export function ProjectPage() {
         {selected === "screens" && <ScreensTab projectId={projectId} revision={revision.revision} />}
         {selected === "code" && <CodeTab projectId={projectId} revision={revision.revision} />}
         {selected === "history" && <HistoryTab key={historyKey} projectId={projectId} />}
+        {selected === "members" && <MembersTab projectId={projectId} />}
         {selected === "audit" && <AuditTab key={historyKey} projectId={projectId} />}
       </section>
-    </>
+    </ProjectRoleContext.Provider>
   );
 }

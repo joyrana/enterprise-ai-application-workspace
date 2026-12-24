@@ -40,6 +40,7 @@ from skill_sdk.workflow import (
 from skill_sdk.workflow import start as initial_state
 
 from . import runs, service
+from .access import Role
 from .ai import ModelRuntime
 from .auth import Principal
 from .db import Project, Workflow, WorkflowRun
@@ -256,7 +257,7 @@ def on_run_finished(
 ) -> list[uuid.UUID]:
     """Record a finished step run; start the next step when no review is needed."""
     assert run.workflow_id is not None
-    principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by)
+    principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by, system=True)
     wf = _lock(session, run.workflow_id, run.tenant_id)
     before = _state(wf)
     outcome, reason = _outcome(run)
@@ -304,7 +305,7 @@ def _reconcile(session: Session, wf: Workflow, registry: SkillRegistry) -> None:
     outcome, reason = _outcome(run)
     after = run_finished(before, str(run.id), outcome, reason)
     if after != before:
-        _save(session, Principal(tenant_id=wf.tenant_id, user_id=run.created_by), wf, before, after)
+        _save(session, Principal(tenant_id=wf.tenant_id, user_id=run.created_by, system=True), wf, before, after)
     session.commit()
 
 
@@ -321,7 +322,7 @@ def start_workflow(
     registry: SkillRegistry,
 ) -> tuple[WorkflowOut, bool, list[uuid.UUID]]:
     runs.fail_abandoned(session, registry, WorkflowRun.tenant_id == principal.tenant_id)
-    project = service.find_project(session, principal, project_id, lock=True)
+    project = service.find_project(session, principal, project_id, need=Role.EDITOR, lock=True)
     definition = _definition(body.definition_id)
     fingerprint = None
     if idempotency_key is not None:
@@ -424,7 +425,7 @@ def resume_workflow(
     runtime: ModelRuntime | None,
     registry: SkillRegistry,
 ) -> tuple[WorkflowOut, list[uuid.UUID]]:
-    project = service.find_project(session, principal, project_id)
+    project = service.find_project(session, principal, project_id, need=Role.EDITOR)
     # Reconcile first: it locks the run before the workflow, like every other path does.
     get_workflow(session, principal, project_id, workflow_id, registry)
     wf = _lock(session, workflow_id, principal.tenant_id, project_id)
@@ -447,7 +448,7 @@ def resume_workflow(
 def cancel_workflow(
     session: Session, principal: Principal, project_id: uuid.UUID, workflow_id: uuid.UUID
 ) -> WorkflowOut:
-    service.find_project(session, principal, project_id)
+    service.find_project(session, principal, project_id, need=Role.EDITOR)
     wf = _lock(session, workflow_id, principal.tenant_id, project_id)
     before = _state(wf)
     try:

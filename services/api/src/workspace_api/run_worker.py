@@ -62,7 +62,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.concurrency < 1:
         parser.error("--concurrency must be at least 1")
 
-    settings = Settings.from_env()
+    settings = Settings.from_env(serves_requests=False)
     configure_logging(settings.log_level)
     runtime = ModelRuntime.from_env()
     if runtime is None:

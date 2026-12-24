@@ -32,11 +32,15 @@ from appspec import (
     validate_spec,
 )
 
+from . import access
+from .access import Role
 from .auth import Principal
-from .db import AuditEvent, Project, SpecRevision
+from .confirmation import stamp_confirmations
+from .db import AuditEvent, Project, ProjectMember, SpecRevision
 from .errors import (
     AppError,
     FieldError,
+    Forbidden,
     IdempotencyConflict,
     NotFound,
     PreconditionRequired,
@@ -104,7 +108,7 @@ def _cursor_position(cursor: str) -> int:
     return before
 
 
-def _project_out(p: Project) -> ProjectOut:
+def _project_out(p: Project, role: Role) -> ProjectOut:
     return ProjectOut(
         id=p.id,
         name=p.name,
@@ -113,6 +117,7 @@ def _project_out(p: Project) -> ProjectOut:
         created_by=p.created_by,
         created_at=p.created_at,
         updated_at=p.updated_at,
+        my_role=role.value,
     )
 
 
@@ -120,7 +125,7 @@ def _warnings(issues: list[ValidationIssue]) -> list[ValidationIssue]:
     return [i for i in issues if i.severity is Severity.WARNING]
 
 
-def _revision_out(row: SpecRevision) -> SpecRevisionOut:
+def _revision_out(row: SpecRevision, role: Role) -> SpecRevisionOut:
     spec = load_spec(row.document)
     return SpecRevisionOut(
         project_id=row.project_id,
@@ -133,6 +138,7 @@ def _revision_out(row: SpecRevision) -> SpecRevisionOut:
         spec=spec,
         summary=summarize(spec),
         issues=_warnings(validate_spec(spec)),
+        my_role=role.value,
     )
 
 
@@ -148,7 +154,15 @@ def _audit(session: Session, principal: Principal, project_id: uuid.UUID | None,
     )
 
 
-def _project(session: Session, principal: Principal, project_id: uuid.UUID, *, lock: bool = False) -> Project:
+def _project(
+    session: Session,
+    principal: Principal,
+    project_id: uuid.UUID,
+    *,
+    need: Role | None = None,
+    lock: bool = False,
+) -> Project:
+    """The project, if the caller has at least the role ``need`` in it (viewer by default)."""
     stmt = select(Project).where(Project.id == project_id, Project.tenant_id == principal.tenant_id)
     if lock:
         # NO KEY UPDATE still serializes writers of the project, but does not block other
@@ -157,7 +171,14 @@ def _project(session: Session, principal: Principal, project_id: uuid.UUID, *, l
     project = session.scalars(stmt).one_or_none()
     if project is None:
         raise NotFound(f"Project {project_id} was not found.")
+    # After the tenant check: a role never says anything about another tenant's project.
+    access.require(access.role_in(session, principal, project_id), need or Role.VIEWER, project_id)
     return project
+
+
+def _role(session: Session, principal: Principal, project_id: uuid.UUID) -> Role:
+    """The caller's role in a project they were already allowed into."""
+    return access.role_in(session, principal, project_id) or Role.VIEWER
 
 
 def _revision_row(session: Session, project: Project, revision: int) -> SpecRevision:
@@ -201,7 +222,7 @@ def create_project(
         fingerprint = "sha256:" + hashlib.sha256(data.model_dump_json().encode()).hexdigest()
         existing = _by_idempotency_key(session, principal, idempotency_key)
         if existing is not None:
-            return _replay(existing, fingerprint)
+            return _replay(session, principal, existing, fingerprint)
 
     project_id = uuid.uuid4()
     spec = stamp_revisions(None, ApplicationSpec.empty(data.name, data.description), 1)
@@ -217,6 +238,7 @@ def create_project(
     )
     session.add(project)
     session.flush()
+    access.add_creator(session, principal, project)
     session.add(_new_revision(project_id, 1, spec, principal.user_id, "Project created"))
     _audit(session, principal, project_id, "project.created", name=data.name, revision=1)
     try:
@@ -229,9 +251,9 @@ def create_project(
         existing = _by_idempotency_key(session, principal, idempotency_key)
         if existing is None:
             raise
-        return _replay(existing, fingerprint)
+        return _replay(session, principal, existing, fingerprint)
     session.refresh(project)
-    return CreateResult(_project_out(project), created=True)
+    return CreateResult(_project_out(project, Role.ADMIN), created=True)
 
 
 def _by_idempotency_key(session: Session, principal: Principal, key: str) -> Project | None:
@@ -240,14 +262,20 @@ def _by_idempotency_key(session: Session, principal: Principal, key: str) -> Pro
     ).one_or_none()
 
 
-def _replay(existing: Project, fingerprint: str) -> CreateResult:
+def _replay(session: Session, principal: Principal, existing: Project, fingerprint: str) -> CreateResult:
     if existing.idempotency_fingerprint != fingerprint:
         raise IdempotencyConflict("This Idempotency-Key was already used with a different request body.")
-    return CreateResult(_project_out(existing), created=False)
+    role = access.require(access.role_in(session, principal, existing.id), Role.VIEWER, existing.id)
+    return CreateResult(_project_out(existing, role), created=False)
 
 
 def list_projects(session: Session, principal: Principal, limit: int, cursor: str | None) -> ProjectPage:
     stmt = select(Project).where(Project.tenant_id == principal.tenant_id)
+    if not access.sees_all_projects(session, principal):
+        mine = select(ProjectMember.project_id).where(
+            ProjectMember.tenant_id == principal.tenant_id, ProjectMember.user_id == principal.user_id
+        )
+        stmt = stmt.where(Project.id.in_(mine))
     if cursor:
         data = _decode_cursor(cursor)
         try:
@@ -265,11 +293,13 @@ def list_projects(session: Session, principal: Principal, limit: int, cursor: st
         last = rows[limit - 1]
         next_cursor = _encode_cursor({"at": last.created_at.isoformat(), "id": str(last.id)})
         rows = rows[:limit]
-    return ProjectPage(items=[_project_out(p) for p in rows], next_cursor=next_cursor)
+    roles = access.roles_for(session, principal, [p.id for p in rows])
+    return ProjectPage(items=[_project_out(p, roles[p.id]) for p in rows if p.id in roles], next_cursor=next_cursor)
 
 
 def get_project(session: Session, principal: Principal, project_id: uuid.UUID) -> ProjectOut:
-    return _project_out(_project(session, principal, project_id))
+    project = _project(session, principal, project_id)
+    return _project_out(project, _role(session, principal, project_id))
 
 
 # --------------------------------------------------------------------------- specification
@@ -279,7 +309,8 @@ def get_spec(
     session: Session, principal: Principal, project_id: uuid.UUID, revision: int | None = None
 ) -> SpecRevisionOut:
     project = _project(session, principal, project_id)
-    return _revision_out(_revision_row(session, project, revision or project.current_revision))
+    row = _revision_row(session, project, revision or project.current_revision)
+    return _revision_out(row, _role(session, principal, project_id))
 
 
 def validate_candidate(
@@ -303,7 +334,7 @@ def lock_project_at_revision(
 ) -> Project:
     """Lock the project row and check the caller's If-Match against the current revision."""
     expected = parse_if_match(if_match)
-    project = _project(session, principal, project_id, lock=True)
+    project = _project(session, principal, project_id, need=Role.EDITOR, lock=True)
     if expected != project.current_revision:
         raise RevisionConflict(
             f"You edited revision {expected}, but the current revision is {project.current_revision}. "
@@ -338,7 +369,7 @@ def write_revision(
 
     current = _revision_row(session, project, project.current_revision)
     if semantic_fingerprint(spec) == current.semantic_hash:
-        return UpdateResult(_revision_out(current), created=False)
+        return UpdateResult(_revision_out(current, _role(session, principal, project.id)), created=False)
 
     new_revision = project.current_revision + 1
     stamped = stamp_revisions(load_spec(current.document), spec, new_revision)
@@ -360,7 +391,7 @@ def write_revision(
         **(audit_details or {}),
     )
     session.flush()
-    return UpdateResult(_revision_out(row), created=True)
+    return UpdateResult(_revision_out(row, _role(session, principal, project.id)), created=True)
 
 
 def current_spec(session: Session, project: Project) -> ApplicationSpec:
@@ -375,15 +406,53 @@ def audit(session: Session, principal: Principal, project_id: uuid.UUID | None, 
     _audit(session, principal, project_id, action, **details)
 
 
-def find_project(session: Session, principal: Principal, project_id: uuid.UUID, *, lock: bool = False) -> Project:
-    return _project(session, principal, project_id, lock=lock)
+def find_project(
+    session: Session,
+    principal: Principal,
+    project_id: uuid.UUID,
+    *,
+    need: Role | None = None,
+    lock: bool = False,
+) -> Project:
+    return _project(session, principal, project_id, need=need, lock=lock)
+
+
+def _check_confirmations(
+    session: Session, principal: Principal, project: Project, spec: ApplicationSpec
+) -> ApplicationSpec:
+    """Apply the approver rules to a manual save (see ``confirmation.py``)."""
+    before = current_spec(session, project)
+    outcome = stamp_confirmations(before, spec, principal.user_id)
+    protected = [*outcome.added, *outcome.withdrawn]
+    if not protected:
+        return outcome.spec
+    if not _role(session, principal, project.id).allows(Role.APPROVER):
+        raise Forbidden(
+            "Confirming, or changing something confirmed, needs the project role 'approver'.",
+            errors=[FieldError(path=p, message="needs an approver", code="confirmation") for p in protected],
+        )
+    if access.settings_for(session, principal.tenant_id)[1].require_second_approver:
+        own = []
+        for path, revision in outcome.added.items():
+            author = principal.user_id
+            if revision is not None:
+                author = _revision_row(session, project, revision).created_by
+            if author == principal.user_id:
+                own.append(path)
+        if own:
+            raise access.SecondApproverRequired(
+                "Your organization requires a second person to confirm what you wrote or accepted.",
+                errors=[FieldError(path=p, message="you wrote or accepted this", code="second-approver") for p in own],
+            )
+    return outcome.spec
 
 
 def update_spec(
     session: Session, principal: Principal, project_id: uuid.UUID, if_match: str | None, update: SpecUpdate
 ) -> UpdateResult:
     project = lock_project_at_revision(session, principal, project_id, if_match)
-    result = write_revision(session, principal, project, update.spec, update.change_summary)
+    spec = _check_confirmations(session, principal, project, update.spec)
+    result = write_revision(session, principal, project, spec, update.change_summary)
     # Commit the new revision; for a no-op this simply ends the transaction and releases the lock.
     session.commit()
     return result

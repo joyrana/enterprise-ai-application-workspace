@@ -14,7 +14,7 @@ from appspec import load_spec
 
 from . import service
 from .auth import Principal
-from .config import get_settings
+from .config import Settings
 from .db import Database
 from .schemas import ProjectCreate, SpecUpdate
 
@@ -24,7 +24,7 @@ DEMO = Principal(tenant_id="demo", user_id="demo-user")
 
 def main() -> int:
     spec = load_spec(json.loads(EXAMPLE.read_text(encoding="utf-8")))
-    db = Database(get_settings().database_url)
+    db = Database(Settings.from_env(serves_requests=False).database_url)
     try:
         session = next(db.session())
         created = service.create_project(

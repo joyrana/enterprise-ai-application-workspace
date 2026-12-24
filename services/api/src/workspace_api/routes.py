@@ -15,9 +15,10 @@ from appspec import ApplicationSpec, json_schema
 from design_system import DesignSystemContract
 from skill_sdk import SkillRegistry
 
-from . import builds, code, impact, org, runs, service, themes, ui, upgrade, workflows
+from . import access, access_admin, builds, code, impact, org, runs, service, themes, ui, upgrade, workflows
+from .access import Role
 from .ai import ModelRuntime
-from .auth import CurrentPrincipal
+from .auth import CurrentPrincipal, Principal
 from .config import RunExecution, Settings
 from .errors import Problem
 from .schemas import (
@@ -26,6 +27,7 @@ from .schemas import (
     ApplyRunRequest,
     ApplyRunResult,
     AuditPage,
+    AuthConfig,
     BuildOut,
     BuildPage,
     CodeDiff,
@@ -34,6 +36,12 @@ from .schemas import (
     DesignSystemList,
     Health,
     ImpactReport,
+    Me,
+    MemberList,
+    MemberOut,
+    MemberUpdate,
+    OrgAccessOut,
+    OrgAccessUpdate,
     OrgPolicyOut,
     OrgPolicyUpdate,
     OrgThemesOut,
@@ -74,6 +82,7 @@ _PROBLEM = {"model": Problem, "content": {"application/problem+json": {}}}
 COMMON_ERRORS: dict[int | str, dict[str, Any]] = {
     400: _PROBLEM,
     401: _PROBLEM,
+    403: _PROBLEM,
     404: _PROBLEM,
     413: _PROBLEM,
     422: _PROBLEM,
@@ -769,3 +778,93 @@ def put_org_themes(
     result = themes.put_themes(session, principal, if_match, body.themes)
     response.headers["ETag"] = f'"v{result.version}"'
     return result
+
+
+# --------------------------------------------------------------------------- identity and access (ADR-0021)
+
+
+@api.get("/auth/config", response_model=AuthConfig, tags=["access"], summary="How the web app signs people in (public)")
+def get_auth_config(request: Request) -> AuthConfig:
+    oidc = request.app.state.settings.oidc
+    if oidc is None:
+        return AuthConfig(mode="dev")
+    return AuthConfig(
+        mode="oidc", issuer=oidc.issuer, client_id=oidc.web_client_id, scope=oidc.web_scope, audience=oidc.audience
+    )
+
+
+@api.get("/me", response_model=Me, tags=["access"], summary="Who the caller is")
+def get_me(principal: CurrentPrincipal) -> Me:
+    return Me(tenant_id=principal.tenant_id, user_id=principal.user_id, roles=sorted(principal.roles))
+
+
+UserId = Annotated[str, Path(min_length=1, max_length=128, description="The person's user id.")]
+
+
+def _members(session: Session, principal: Principal, project_id: uuid.UUID) -> MemberList:
+    return MemberList(
+        items=[
+            MemberOut.model_validate(
+                {"user_id": m.user_id, "role": m.role, "added_by": m.added_by, "added_at": m.added_at}
+            )
+            for m in access_admin.list_members(session, principal, project_id)
+        ]
+    )
+
+
+@api.get("/projects/{project_id}/members", response_model=MemberList, tags=["access"], summary="Project members")
+def list_project_members(project_id: ProjectId, principal: CurrentPrincipal, session: DbSession) -> MemberList:
+    return _members(session, principal, project_id)
+
+
+@api.put(
+    "/projects/{project_id}/members/{user_id}",
+    response_model=MemberList,
+    tags=["access"],
+    summary="Add a member or change their role (project admin)",
+    responses={409: _PROBLEM},
+)
+def put_project_member(
+    project_id: ProjectId, user_id: UserId, body: MemberUpdate, principal: CurrentPrincipal, session: DbSession
+) -> MemberList:
+    access_admin.set_member(session, principal, project_id, user_id, Role(body.role))
+    return _members(session, principal, project_id)
+
+
+@api.delete(
+    "/projects/{project_id}/members/{user_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    tags=["access"],
+    summary="Remove a member (project admin)",
+    responses={409: _PROBLEM},
+)
+def delete_project_member(
+    project_id: ProjectId, user_id: UserId, principal: CurrentPrincipal, session: DbSession
+) -> None:
+    access_admin.remove_member(session, principal, project_id, user_id)
+
+
+@api.get("/org/access", response_model=OrgAccessOut, tags=["organization"], summary="Organization access settings")
+def get_org_access(principal: CurrentPrincipal, session: DbSession, response: Response) -> OrgAccessOut:
+    version, value = access.settings_for(session, principal.tenant_id)
+    response.headers["ETag"] = f'"v{version}"'
+    return OrgAccessOut(version=version, access=value)
+
+
+@api.put(
+    "/org/access",
+    response_model=OrgAccessOut,
+    tags=["organization"],
+    summary='Replace the access settings (org-admin role, If-Match: "vN")',
+    responses={412: _PROBLEM, 428: _PROBLEM},
+)
+def put_org_access(
+    body: OrgAccessUpdate,
+    principal: CurrentPrincipal,
+    session: DbSession,
+    response: Response,
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> OrgAccessOut:
+    version = access_admin.put_settings(session, principal, if_match, body.access)
+    response.headers["ETag"] = f'"v{version}"'
+    return OrgAccessOut(version=version, access=body.access)

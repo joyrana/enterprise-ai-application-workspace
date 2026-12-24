@@ -18,9 +18,14 @@ from design_system import BrandThemeSet, RenderedScreen, UiDocument, UiIssue
 from org_policy import PolicyFinding, PolicySet
 from skill_sdk import CommandResult, Decision, SpecCommand
 
+from .access_settings import AccessSettings
+
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=5000)]
 ChangeSummary = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+ProjectRole = Literal["viewer", "editor", "approver", "admin"]
 
 
 class ApiModel(BaseModel):
@@ -72,6 +77,7 @@ class ProjectOut(ApiModel):
     created_by: str
     created_at: datetime
     updated_at: datetime
+    my_role: ProjectRole = Field(description="What the caller may do in this project.")
 
 
 class ProjectPage(ApiModel):
@@ -95,6 +101,7 @@ class SpecRevisionOut(ApiModel):
     spec: ApplicationSpec
     summary: SpecSummary
     issues: list[ValidationIssue] = Field(description="Non-blocking warnings for the stored revision.")
+    my_role: ProjectRole = Field(description="What the caller may do in this project.")
 
 
 class SpecRevisionMeta(ApiModel):
@@ -539,3 +546,46 @@ class OrgThemesOut(ApiModel):
 
 class OrgThemesUpdate(RequestModel):
     themes: BrandThemeSet
+
+
+# --------------------------------------------------------------------------- identity and access (ADR-0021)
+
+
+class AuthConfig(ApiModel):
+    """What the web app needs to sign a person in. Contains nothing secret."""
+
+    mode: Literal["dev", "oidc"]
+    issuer: str | None = None
+    client_id: str | None = None
+    scope: str | None = None
+    audience: str | None = None
+
+
+class Me(ApiModel):
+    tenant_id: str
+    user_id: str
+    roles: list[str]
+
+
+class MemberOut(ApiModel):
+    user_id: str
+    role: ProjectRole
+    added_by: str
+    added_at: datetime
+
+
+class MemberList(ApiModel):
+    items: list[MemberOut]
+
+
+class MemberUpdate(RequestModel):
+    role: ProjectRole
+
+
+class OrgAccessOut(ApiModel):
+    version: int
+    access: AccessSettings
+
+
+class OrgAccessUpdate(RequestModel):
+    access: AccessSettings

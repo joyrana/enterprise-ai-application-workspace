@@ -1,6 +1,7 @@
 import { Badge, Body1, Button, Caption1, Spinner, Subtitle2, makeStyles, tokens } from "@fluentui/react-components";
 import { useEffect, useState } from "react";
 import { api, type Build, type BuildPage } from "../../api/client";
+import { usePermissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
 import { useAsync } from "../../hooks/useAsync";
 
@@ -38,6 +39,7 @@ const LABELS: Record<Build["status"], { text: string; color: "informative" | "su
 /** Builds of the generated project in the isolated runner (ADR-0015). */
 export function BuildPanel({ projectId, revision }: { projectId: string; revision: number }) {
   const styles = useStyles();
+  const { canEdit } = usePermissions();
   const { state, reload, setData } = useAsync<BuildPage>(
     (signal) => api.listBuilds(projectId, signal),
     `${projectId}:builds`,
@@ -83,7 +85,7 @@ export function BuildPanel({ projectId, revision }: { projectId: string; revisio
         builds; nothing generated runs inside the workspace.
       </Caption1>
       <div className={styles.row}>
-        <Button disabled={busy || active} onClick={() => void start()}>
+        <Button disabled={busy || active || !canEdit} onClick={() => void start()}>
           {active ? "Build in progress" : "Build in isolated runner"}
         </Button>
       </div>

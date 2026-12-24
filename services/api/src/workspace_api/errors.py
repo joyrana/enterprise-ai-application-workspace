@@ -52,6 +52,10 @@ class Unauthenticated(AppError):
     status, code, title = 401, "unauthenticated", "Authentication required"
 
 
+class AuthUnavailable(AppError):
+    status, code, title = 503, "identity-provider-unavailable", "Sign-in cannot be checked right now"
+
+
 class NotFound(AppError):
     status, code, title = 404, "not-found", "Resource not found"
 

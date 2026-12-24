@@ -9,6 +9,7 @@ import {
 } from "@fluentui/react-components";
 import type { ReactNode } from "react";
 import { ApiError } from "../api/client";
+import { currentSession, signIn } from "../auth/session";
 
 const useStyles = makeStyles({
   list: { margin: `${tokens.spacingVerticalXS} 0 0`, paddingLeft: tokens.spacingHorizontalL },
@@ -26,6 +27,7 @@ interface Props {
 export function ProblemMessage({ error, onRetry, action }: Props) {
   const styles = useStyles();
   const problem = error instanceof ApiError ? error.problem : null;
+  const signedOut = problem?.status === 401 && currentSession().mode === "oidc";
   const title = problem?.title ?? "Something went wrong";
   const detail = problem ? problem.detail : "An unexpected error occurred in the workspace.";
 
@@ -45,8 +47,9 @@ export function ProblemMessage({ error, onRetry, action }: Props) {
         )}
         {problem?.request_id && <div className={styles.meta}>Request id: {problem.request_id}</div>}
       </MessageBarBody>
-      {(onRetry || action) && (
+      {(onRetry || action || signedOut) && (
         <MessageBarActions>
+          {signedOut && <Button onClick={() => void signIn()}>Sign in again</Button>}
           {action}
           {onRetry && <Button onClick={onRetry}>Retry</Button>}
         </MessageBarActions>

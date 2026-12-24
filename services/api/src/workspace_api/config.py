@@ -10,6 +10,10 @@ import os
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .oidc import OidcSettings
 
 
 class Environment(StrEnum):
@@ -19,6 +23,8 @@ class Environment(StrEnum):
 
 
 class AuthMode(StrEnum):
+    #: Verifies bearer tokens from an OpenID Connect provider.
+    OIDC = "oidc"
     #: Trusts X-Dev-Tenant / X-Dev-User headers. Local development and tests only.
     DEV = "dev"
 
@@ -47,11 +53,13 @@ def _redact_url(url: str) -> str:
 class Settings:
     database_url: str = field(repr=False)
     environment: Environment = Environment.DEVELOPMENT
-    auth_mode: AuthMode = AuthMode.DEV
+    #: None for processes that serve no requests (workers).
+    auth_mode: AuthMode | None = AuthMode.DEV
     cors_origins: tuple[str, ...] = ()
     max_body_bytes: int = 1_048_576
     log_level: str = "INFO"
     run_execution: RunExecution = RunExecution.INLINE
+    oidc: OidcSettings | None = None
 
     def __post_init__(self) -> None:
         if not self.database_url.startswith("postgresql"):
@@ -62,6 +70,8 @@ class Settings:
                 "AUTH_MODE=dev trusts client-supplied identity headers and is refused when APP_ENV=production. "
                 "Configure a real identity provider before deploying."
             )
+        if (self.auth_mode is AuthMode.OIDC) != (self.oidc is not None):
+            raise ConfigError("AUTH_MODE=oidc needs OIDC_ISSUER and OIDC_AUDIENCE")
         if self.run_execution is RunExecution.INLINE and production:
             raise ConfigError("RUN_EXECUTION=inline loses running work on restart and is refused in production")
         if self.max_body_bytes < 1024:
@@ -72,25 +82,32 @@ class Settings:
     def __repr__(self) -> str:
         return (
             f"Settings(database_url={_redact_url(self.database_url)!r}, environment={self.environment.value!r}, "
-            f"auth_mode={self.auth_mode.value!r}, cors_origins={self.cors_origins!r}, "
+            f"auth_mode={self.auth_mode.value if self.auth_mode else None!r}, cors_origins={self.cors_origins!r}, "
             f"max_body_bytes={self.max_body_bytes})"
         )
 
     @classmethod
-    def from_env(cls, env: dict[str, str] | None = None) -> Settings:
+    def from_env(cls, env: dict[str, str] | None = None, *, serves_requests: bool = True) -> Settings:
+        """Read the environment. ``APP_ENV`` and, for the API, ``AUTH_MODE`` have no default:
+        a forgotten variable must stop the process, not silently switch protection off."""
         source = dict(os.environ if env is None else env)
         url = source.get("DATABASE_URL")
         if not url:
             raise ConfigError("DATABASE_URL is required (see .env.example)")
+        if not source.get("APP_ENV"):
+            raise ConfigError("APP_ENV is required: development, test or production")
+        if serves_requests and not source.get("AUTH_MODE"):
+            raise ConfigError("AUTH_MODE is required: oidc, or dev for local development")
         try:
-            environment = Environment(source.get("APP_ENV", "development"))
-            auth_mode = AuthMode(source.get("AUTH_MODE", "dev"))
+            environment = Environment(source["APP_ENV"])
+            auth_mode = AuthMode(source["AUTH_MODE"]) if serves_requests else None
             default_execution = "worker" if environment is Environment.PRODUCTION else "inline"
             run_execution = RunExecution(source.get("RUN_EXECUTION") or default_execution)
             max_body = int(source.get("MAX_BODY_BYTES", "1048576"))
         except ValueError as exc:
             raise ConfigError(f"invalid configuration: {exc}") from exc
         origins = tuple(o.strip() for o in source.get("CORS_ORIGINS", "").split(",") if o.strip())
+        oidc = _oidc_from_env(source, environment) if auth_mode is AuthMode.OIDC else None
         return cls(
             database_url=url,
             environment=environment,
@@ -99,7 +116,34 @@ class Settings:
             max_body_bytes=max_body,
             log_level=source.get("LOG_LEVEL", "INFO").upper(),
             run_execution=run_execution,
+            oidc=oidc,
         )
+
+
+def _oidc_from_env(source: dict[str, str], environment: Environment) -> OidcSettings:
+    from .oidc import OidcSettings, is_secure_url
+
+    issuer, audience = source.get("OIDC_ISSUER", "").strip(), source.get("OIDC_AUDIENCE", "").strip()
+    if not issuer or not audience:
+        raise ConfigError("AUTH_MODE=oidc needs OIDC_ISSUER and OIDC_AUDIENCE")
+    if not is_secure_url(issuer, allow_local_http=environment is not Environment.PRODUCTION):
+        raise ConfigError("OIDC_ISSUER must be an https URL")
+    role_map: dict[str, str] = {}
+    for pair in filter(None, (p.strip() for p in source.get("OIDC_ROLE_MAP", "org-admin=org-admin").split(","))):
+        name, separator, role = pair.rpartition("=")
+        if not separator or role.strip() != "org-admin":
+            raise ConfigError("OIDC_ROLE_MAP must look like 'provider-group=org-admin,other-group=org-admin'")
+        role_map[name.strip()] = role.strip()
+    return OidcSettings(
+        issuer=issuer,
+        audience=audience,
+        tenant_claim=source.get("OIDC_TENANT_CLAIM") or "tenant",
+        user_claim=source.get("OIDC_USER_CLAIM") or "sub",
+        roles_claim=source.get("OIDC_ROLES_CLAIM") or "roles",
+        role_map=role_map,
+        web_client_id=source.get("OIDC_WEB_CLIENT_ID", "").strip(),
+        web_scope=source.get("OIDC_WEB_SCOPE") or "openid profile",
+    )
 
 
 @lru_cache(maxsize=1)

@@ -14,11 +14,12 @@ from workspace_skills import default_registry
 
 from . import __version__
 from .ai import ModelRuntime
-from .config import Settings, get_settings
+from .config import AuthMode, Environment, Settings, get_settings
 from .db import Database
 from .errors import install_error_handlers
 from .logs import configure_logging
 from .middleware import RequestContextMiddleware
+from .oidc import OidcVerifier
 from .routes import api, ops
 
 _FROM_ENV: Any = object()
@@ -46,21 +47,29 @@ def create_app(
         version=__version__,
         description=(
             "Projects, canonical application specifications and audit history. "
-            "Development auth: send `X-Dev-Tenant` and `X-Dev-User` headers."
+            "Send a bearer token from the configured identity provider. In development mode, send "
+            "`X-Dev-Tenant` and `X-Dev-User` headers instead."
         ),
         lifespan=lifespan,
     )
     app.state.db = db
     app.state.settings = settings
+    if settings.oidc is not None:
+        app.state.oidc = OidcVerifier(
+            settings.oidc, allow_local_http=settings.environment is not Environment.PRODUCTION
+        )
     app.state.model_runtime = runtime
     app.state.skill_registry = skill_registry or default_registry()
     install_error_handlers(app)
     if settings.cors_origins:
+        identity = ["Authorization"]
+        if settings.auth_mode is AuthMode.DEV:
+            identity = ["X-Dev-Tenant", "X-Dev-User", "X-Dev-Roles"]
         app.add_middleware(
             CORSMiddleware,
             allow_origins=list(settings.cors_origins),
-            allow_methods=["GET", "POST", "PUT"],
-            allow_headers=["Content-Type", "If-Match", "Idempotency-Key", "X-Dev-Tenant", "X-Dev-User", "X-Request-Id"],
+            allow_methods=["GET", "POST", "PUT", "DELETE"],
+            allow_headers=["Content-Type", "If-Match", "Idempotency-Key", "X-Request-Id", *identity],
             expose_headers=["ETag", "Location", "X-Request-Id", "X-Revision-Created"],
         )
     # Outermost: every response (including CORS preflight and errors) gets a request id and security headers.

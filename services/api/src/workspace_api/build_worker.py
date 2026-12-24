@@ -38,7 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if not 1 <= args.timeout <= 840:
         parser.error("--timeout must be between 1 and 840 seconds (the image ends any build after 900)")
-    settings = Settings.from_env()
+    settings = Settings.from_env(serves_requests=False)
     configure_logging(settings.log_level)
 
     db = Database(settings.database_url)

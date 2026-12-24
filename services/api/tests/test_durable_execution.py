@@ -195,7 +195,12 @@ def test_the_worker_process_outlives_an_unreachable_database_and_stops_on_sigter
 
 
 def test_inline_execution_is_refused_in_production() -> None:
-    env = {"DATABASE_URL": "postgresql+psycopg://x@y/z", "RUN_EXECUTION": "inline", "APP_ENV": "test"}
+    env = {
+        "DATABASE_URL": "postgresql+psycopg://x@y/z",
+        "RUN_EXECUTION": "inline",
+        "APP_ENV": "test",
+        "AUTH_MODE": "dev",
+    }
     assert Settings.from_env(env).run_execution is RunExecution.INLINE
-    with pytest.raises(ConfigError):
-        Settings.from_env(env | {"APP_ENV": "production"})
+    with pytest.raises(ConfigError, match="inline"):
+        Settings.from_env(env | {"APP_ENV": "production"}, serves_requests=False)

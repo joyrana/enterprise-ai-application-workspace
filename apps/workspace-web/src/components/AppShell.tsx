@@ -1,7 +1,7 @@
-import { Caption1, Text, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, Caption1, Text, makeStyles, tokens } from "@fluentui/react-components";
 import { useEffect, useRef, type ReactNode } from "react";
 import { NavLink, useLocation } from "react-router-dom";
-import { devIdentity } from "../api/client";
+import { currentSession, signOut } from "../auth/session";
 
 const useStyles = makeStyles({
   root: {
@@ -37,6 +37,7 @@ const useStyles = makeStyles({
     backgroundColor: tokens.colorNeutralBackground1,
     borderBottom: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,
   },
+  identity: { display: "flex", alignItems: "center", gap: tokens.spacingHorizontalS },
   nav: {
     gridArea: "nav",
     padding: tokens.spacingVerticalM,
@@ -88,6 +89,7 @@ function useFocusMainOnNavigation() {
 export function AppShell({ children }: { children: ReactNode }) {
   const styles = useStyles();
   const mainRef = useFocusMainOnNavigation();
+  const session = currentSession();
   return (
     <div className={styles.root}>
       <a className={styles.skip} href="#main">
@@ -97,9 +99,17 @@ export function AppShell({ children }: { children: ReactNode }) {
         <Text weight="semibold" size={400}>
           Enterprise AI Application Workspace
         </Text>
-        <Caption1>
-          {devIdentity.user} · tenant {devIdentity.tenant} (development sign-in)
-        </Caption1>
+        <div className={styles.identity}>
+          <Caption1>
+            {session.user} · tenant {session.tenant}
+            {session.mode === "dev" ? " (development sign-in)" : ""}
+          </Caption1>
+          {session.mode === "oidc" && (
+            <Button size="small" onClick={() => void signOut()}>
+              Sign out
+            </Button>
+          )}
+        </div>
       </header>
       <nav className={styles.nav} aria-label="Workspace">
         <ul className={styles.navList}>

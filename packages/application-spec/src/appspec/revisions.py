@@ -39,7 +39,7 @@ def semantic_fingerprint(spec: ApplicationSpec) -> str:
     return "sha256:" + hashlib.sha256(_fingerprint(spec).encode("utf-8")).hexdigest()
 
 
-def _revisioned(model: BaseModel, path: str) -> Iterator[tuple[str, BaseModel]]:
+def iter_revisioned(model: BaseModel, path: str = "") -> Iterator[tuple[str, BaseModel]]:
     """Yield (stable key, model) for every sub-model that carries a ``revision`` field.
 
     Items inside lists are keyed by their ``id`` so reordering a list does not
@@ -52,13 +52,18 @@ def _revisioned(model: BaseModel, path: str) -> Iterator[tuple[str, BaseModel]]:
             continue
         value = getattr(model, name)
         if isinstance(value, BaseModel):
-            yield from _revisioned(value, f"{path}/{name}")
+            yield from iter_revisioned(value, f"{path}/{name}")
         elif isinstance(value, list):
             for index, element in enumerate(value):
                 if isinstance(element, BaseModel):
                     key = getattr(element, "id", None)
                     suffix = f"[{key}]" if isinstance(key, str) else f"/{index}"
-                    yield from _revisioned(element, f"{path}/{name}{suffix}")
+                    yield from iter_revisioned(element, f"{path}/{name}{suffix}")
+
+
+def semantic_equal(a: BaseModel, b: BaseModel) -> bool:
+    """Whether two elements mean the same, ignoring server-stamped revision bookkeeping."""
+    return _fingerprint(a) == _fingerprint(b)
 
 
 def stamp_revisions(previous: ApplicationSpec | None, proposed: ApplicationSpec, revision: int) -> ApplicationSpec:
@@ -72,9 +77,9 @@ def stamp_revisions(previous: ApplicationSpec | None, proposed: ApplicationSpec,
     """
     if revision < 1:
         raise ValueError("revision must be >= 1")
-    before: dict[str, BaseModel] = dict(_revisioned(previous, "")) if previous is not None else {}
+    before: dict[str, BaseModel] = dict(iter_revisioned(previous, "")) if previous is not None else {}
     result = proposed.model_copy(deep=True)
-    for key, element in _revisioned(result, ""):
+    for key, element in iter_revisioned(result, ""):
         old = before.get(key)
         if old is None:
             meta = RevisionMeta(created_in=revision, updated_in=revision)

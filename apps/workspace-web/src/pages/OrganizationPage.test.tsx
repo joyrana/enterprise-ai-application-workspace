@@ -7,12 +7,14 @@ import { renderAt } from "../test/render";
 const POLICIES = "/api/v1/org/policies";
 const THEMES = "/api/v1/org/design-systems";
 const EMPTY = { version: 0, policy: { policy_version: "1", rules: [] }, updated_by: null, updated_at: null };
+const ACCESS = { version: 0, access: { default_project_role: "viewer", require_second_approver: false } };
 const NO_THEMES = { version: 0, themes: { items: [] } };
 
 describe("OrganizationPage", () => {
   it("saves policies with If-Match and the admin role header", async () => {
     const rules = [{ id: "small-forms", kind: "max-form-fields", max: 20, severity: "error" }];
     const { calls } = mockFetch([
+      { method: "GET", path: "/api/v1/org/access", body: ACCESS },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
       {
@@ -23,7 +25,7 @@ describe("OrganizationPage", () => {
     ]);
     renderAt("/organization");
     const editor = await screen.findByRole("textbox", { name: /Policy \(JSON\)/ });
-    expect(await screen.findAllByText("Nothing saved yet.")).toHaveLength(2);
+    expect(await screen.findAllByText("Nothing saved yet.")).toHaveLength(3);
     fireEvent.change(editor, { target: { value: JSON.stringify({ rules }) } });
     await userEvent.click(screen.getByRole("button", { name: "Save policies" }));
 
@@ -36,6 +38,7 @@ describe("OrganizationPage", () => {
 
   it("shows why a save was refused", async () => {
     mockFetch([
+      { method: "GET", path: "/api/v1/org/access", body: ACCESS },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
       {
@@ -56,6 +59,7 @@ describe("OrganizationPage", () => {
   it("saves brand themes and shows the server's contrast check", async () => {
     const theme = { id: "acme", name: "Acme", base: "fluent2", brand_color: "#9ec5ff" };
     mockFetch([
+      { method: "GET", path: "/api/v1/org/access", body: ACCESS },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
       {

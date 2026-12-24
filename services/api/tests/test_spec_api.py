@@ -199,6 +199,9 @@ def test_concurrent_saves_from_same_revision_cannot_both_win(
     app: FastAPI, make_project: MakeProject, example_spec: dict[str, Any]
 ) -> None:
     pid = make_project()["id"]
+    with TestClient(app, headers={"X-Dev-Tenant": "acme", "X-Dev-User": "alice"}) as c:
+        for name in ("writer-a", "writer-b"):
+            assert c.put(f"/api/v1/projects/{pid}/members/{name}", json={"role": "approver"}).status_code == 200
     statuses: list[int] = []
     barrier = threading.Barrier(2)
 
