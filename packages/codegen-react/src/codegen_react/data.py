@@ -1,33 +1,44 @@
-"""Data layer for generated apps: entity types, stores, and an OpenAPI contract for a real backend.
+"""Data, access and sign-in files of generated apps, shared by the React and Angular generators.
 
-Generated apps keep records in the browser (localStorage, falling back to memory)
-behind a ``Store`` interface, so they work immediately and can be pointed at a
-backend later. ``api/openapi.json`` describes that backend's contract, derived
-from the same entities. Entity and field names only ever appear as string
-literals; TypeScript identifiers are derived from validated ids.
+Records are read and written through a ``Store`` interface with two implementations: one that
+keeps them in the browser, for a preview without a server, and one that talks HTTP to a backend.
+``api/openapi.json`` is that backend's contract, including the roles each operation needs.
+Entity, field and role names only ever appear as string literals; TypeScript identifiers are
+derived from validated ids.
 """
 
 from __future__ import annotations
 
 import json
-from typing import Literal
+import re
+from collections.abc import Mapping, Sequence
+from importlib import resources
+from typing import Any, Literal
 
 from appspec import ApplicationSpec
 from appspec.model import DataEntity, FieldType
+from design_system import AccessModel, UiIssue
 
 from .jsx import literal
 
-ValueKind = Literal["string", "number", "boolean", "file"]
+ValueKind = Literal["string", "number", "money", "boolean", "datetime", "file", "reference"]
 
 _KIND: dict[FieldType, ValueKind] = {
     FieldType.INTEGER: "number",
     FieldType.DECIMAL: "number",
-    FieldType.MONEY: "number",
+    FieldType.MONEY: "money",
     FieldType.BOOLEAN: "boolean",
+    FieldType.DATETIME: "datetime",
     FieldType.FILE: "file",
+    FieldType.REFERENCE: "reference",
 }
+_TS: dict[str, str] = {"number": "number", "boolean": "boolean", "file": "FileRef"}
 
-_TS = {"string": "string", "number": "number", "boolean": "boolean", "file": "string"}
+#: Names an entity's interface must not take: they are used in the same file.
+_TAKEN = {"Entity", "EntityName", "FileRef", "Store", "FileStore", "Values", "Kind", "Record", "Map", "Date", "File"}
+
+#: Exact decimal text. The same pattern is in the API contract and in the money inputs.
+MONEY_PATTERN = r"-?\d+(\.\d+)?"
 
 
 def value_kind(field_type: FieldType) -> ValueKind:
@@ -35,267 +46,166 @@ def value_kind(field_type: FieldType) -> ValueKind:
 
 
 def type_name(entity_id: str) -> str:
-    return "".join(p[:1].upper() + p[1:] for p in entity_id.split("-") if p)
+    name = "".join(p[:1].upper() + p[1:] for p in re.split(r"[^a-zA-Z0-9]+", entity_id) if p)
+    return f"{name}Record" if name in _TAKEN or not name[:1].isalpha() else name
 
 
-STORE_TS = """import { useSyncExternalStore } from "react";
+def shared(name: str) -> str:
+    """A TypeScript file that is the same in every generated app."""
+    return resources.files(__package__).joinpath("shared", name).read_text(encoding="utf-8")
 
-export interface Entity {
-  id: string;
-}
+
+def reserved_field_issues(spec: ApplicationSpec) -> list[UiIssue]:
+    return [
+        UiIssue(
+            path=f"/entities/{i}/fields/{j}/name",
+            code="reserved-field-name",
+            severity="error",
+            message=f"'{entity.id}' has a field called 'id'. Every record already has one; rename the field.",
+        )
+        for i, entity in enumerate(spec.entities)
+        for j, field in enumerate(entity.fields)
+        if field.name == "id"
+    ]
+
+
+def access_ts(spec: ApplicationSpec, access: AccessModel, screens: Mapping[str, Sequence[tuple[str, str]]]) -> str:
+    roles = "".join(f"\n  {{ id: {literal(r.id)}, name: {literal(r.name)} }}," for r in spec.roles)
+    rules = "".join(
+        f"\n  {literal(resource)}: {{"
+        + "".join(f"\n    {action}: {json.dumps(granted[action])}," for action in sorted(granted))
+        + ("\n  }," if granted else "},")
+        for resource, granted in sorted(access.rules.items())
+    )
+    needs = "".join(f"\n  {literal(route)}: {json.dumps(list(n))}," for route, n in sorted(screens.items()) if n)
+    return f"""
+export type Action = "create" | "read" | "update" | "delete";
+export type Roles = readonly string[];
+
+/** The roles in the specification. */
+export const ROLES: readonly {{ id: string; name: string }}[] = [{roles}{chr(10) if roles else ""}];
 
 /**
- * Where records live. Reads are synchronous snapshots (for React); writes are async so the same
- * interface fits the in-browser store and the HTTP store for the backend in api/openapi.json.
+ * Who may do what, from the specification's access rules. A resource that is not listed here is
+ * open to everyone who is signed in. These checks decide what the app shows; the backend must make
+ * the same decision for every request (see x-required-roles in api/openapi.json).
  */
-export interface Store<T extends Entity> {
-  list(): readonly T[];
-  create(values: Omit<T, "id">): Promise<T>;
-  update(id: string, values: Omit<T, "id">): Promise<T>;
-  remove(id: string): Promise<void>;
-  subscribe(listener: () => void): () => void;
-}
+export const RULES: Readonly<Record<string, Partial<Record<Action, Roles>>>> = {{{rules}{chr(10) if rules else ""}}};
 
-function newId(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
+/** Screens with restricted access: any one of the permissions opens the screen. */
+const SCREENS: Readonly<Record<string, readonly (readonly [string, Action])[]>> = {{{needs}{chr(10) if needs else ""}}};
 
-function notifier() {
-  const listeners = new Set<() => void>();
-  return {
-    notify: () => listeners.forEach((listener) => listener()),
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-}
+export function can(roles: Roles, resource: string, action: Action): boolean {{
+  const rule = RULES[resource];
+  return !rule || (rule[action] ?? []).some((role) => roles.includes(role));
+}}
 
-/** Keeps records in this browser (localStorage when available, otherwise in memory). */
-export function createLocalStore<T extends Entity>(key: string): Store<T> {
-  const storageKey = `generated-app:${key}`;
-  const events = notifier();
-  let items: readonly T[] = [];
-  try {
-    const saved = window.localStorage.getItem(storageKey);
-    if (saved) items = JSON.parse(saved) as T[];
-  } catch {
-    items = [];
-  }
-  const commit = (next: readonly T[]) => {
-    items = next;
-    try {
-      window.localStorage.setItem(storageKey, JSON.stringify(items));
-    } catch {
-      // Storage unavailable (private mode, quota): keep the records in memory.
-    }
-    events.notify();
-  };
-  return {
-    list: () => items,
-    async create(values) {
-      const record = { ...values, id: newId() } as T;
-      commit([...items, record]);
-      return record;
-    },
-    async update(id, values) {
-      const record = { ...values, id } as T;
-      if (!items.some((r) => r.id === id)) throw new Error("The record no longer exists.");
-      commit(items.map((r) => (r.id === id ? record : r)));
-      return record;
-    },
-    async remove(id) {
-      commit(items.filter((r) => r.id !== id));
-    },
-    subscribe: events.subscribe,
-  };
-}
-
-/** Talks to a backend that implements api/openapi.json. Records are cached for synchronous reads. */
-export function createHttpStore<T extends Entity>(baseUrl: string, collection: string): Store<T> {
-  const url = `${baseUrl.replace(/\\/+$/, "")}/${collection}`;
-  const events = notifier();
-  let items: readonly T[] = [];
-  let loaded = false;
-  let loading = false;
-  const request = async (path: string, init?: RequestInit): Promise<Response> => {
-    const response = await fetch(`${url}${path}`, {
-      ...init,
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-    });
-    if (!response.ok) throw new Error(`The server answered ${response.status} ${response.statusText}.`);
-    return response;
-  };
-  const refresh = async () => {
-    if (loading) return;
-    loading = true;
-    try {
-      items = (await (await request("")).json()) as T[];
-      loaded = true;
-      events.notify();
-    } catch (error) {
-      console.warn(`Could not load ${collection}:`, error);
-    } finally {
-      loading = false;
-    }
-  };
-  return {
-    list: () => items,
-    async create(values) {
-      const record = (await (await request("", { method: "POST", body: JSON.stringify(values) })).json()) as T;
-      items = [...items, record];
-      events.notify();
-      return record;
-    },
-    async update(id, values) {
-      const path = `/${encodeURIComponent(id)}`;
-      const record = (await (await request(path, { method: "PUT", body: JSON.stringify(values) })).json()) as T;
-      items = items.map((r) => (r.id === id ? record : r));
-      events.notify();
-      return record;
-    },
-    async remove(id) {
-      await request(`/${encodeURIComponent(id)}`, { method: "DELETE" });
-      items = items.filter((r) => r.id !== id);
-      events.notify();
-    },
-    subscribe(listener) {
-      const unsubscribe = events.subscribe(listener);
-      if (!loaded) void refresh();
-      return unsubscribe;
-    },
-  };
-}
-
-export function useEntityList<T extends Entity>(store: Store<T>): readonly T[] {
-  return useSyncExternalStore(store.subscribe, store.list, store.list);
-}
-
-export function useRecord<T extends Entity>(store: Store<T>, id: string | null): T | undefined {
-  const items = useEntityList(store);
-  return id ? items.find((r) => r.id === id) : undefined;
-}
+export function canOpen(roles: Roles, path: string): boolean {{
+  const needs = SCREENS[path];
+  return !needs || needs.some(([resource, action]) => can(roles, resource, action));
+}}
 """
 
 
-def entities_ts(spec: ApplicationSpec, header: str) -> str:
-    if not spec.entities:
-        return header + "\n// No data entities are specified yet.\nexport const stores = {};\n"
+def access_test_ts(spec: ApplicationSpec, access: AccessModel, module: str) -> str:
+    """The whole access table, spelled out, so a later edit that opens something up fails a test."""
+    rows = []
+    for entity in spec.entities:
+        for action in ("create", "read", "update", "delete"):
+            allowed = access.roles(entity.id, action)
+            for role in [*(r.id for r in spec.roles), None]:
+                expected = allowed is None or role in allowed
+                rows.append(f"  [{literal(role) if role else 'null'}, {literal(entity.id)}, {literal(action)}, "
+                            f"{'true' if expected else 'false'}],\n")  # fmt: skip
+    return f"""// The access table from the specification. Run with `npm test`.
+import assert from "node:assert/strict";
+import {{ test }} from "node:test";
+import {{ can, type Action }} from "{module}";
+
+const TABLE: [role: string | null, resource: string, action: Action, allowed: boolean][] = [
+{"".join(rows)}];
+
+test("every role can do exactly what the specification says", () => {{
+  for (const [role, resource, action, allowed] of TABLE) {{
+    assert.equal(can(role ? [role] : [], resource, action), allowed, `${{role}}: ${{action}} ${{resource}}`);
+  }}
+}});
+"""
+
+
+def entities_ts(spec: ApplicationSpec) -> str:
     lines = [
-        header.rstrip("\n"),
-        "",
-        'import { createHttpStore, createLocalStore, type Entity, type Store } from "./store";',
-        "",
-        "/** Set VITE_DATA_API_URL at build time to use a backend implementing api/openapi.json. */",
-        "const API_URL: string | undefined = import.meta.env.VITE_DATA_API_URL;",
-        "",
-        "function storeFor<T extends Entity>(collection: string): Store<T> {",
-        "  return API_URL ? createHttpStore<T>(API_URL, collection) : createLocalStore<T>(collection);",
-        "}",
+        'import { currentConfig, authHeaders } from "../session";',
+        'import { compareDecimals, formatDecimal, normalizeDecimal } from "./decimal";',
+        "import {",
+        "  createHttpFiles,",
+        "  createHttpStore,",
+        "  createLocalFiles,",
+        "  createLocalStore,",
+        "  type Entity,",
+        "  type FileRef,",
+        "  type FileStore,",
+        "  type Store,",
+        "  type Values,",
+        '} from "./store";',
         "",
     ]
     for entity in spec.entities:
-        lines.append(f"/** {type_name(entity.id)}: generated from entity {literal(entity.id)}. */")
+        lines.append(f"/** Generated from entity {literal(entity.id)}. */")
         lines.append(f"export interface {type_name(entity.id)} extends Entity {{")
         for field in entity.fields:
-            ts = _TS[value_kind(field.type)]
-            lines.append(f"  {literal(field.name)}: {ts}{'' if field.required else ' | null'};")
-        lines.append("}")
-        lines.append("")
-    store_entries = [f"  {literal(e.id)}: storeFor<{type_name(e.id)}>({literal(e.id)})," for e in spec.entities]
-    lines += ["export const stores = {", *store_entries, "};", ""]
-    lines.append("export type EntityName = keyof typeof stores;")
-    lines.append("")
-    kinds = []
-    for entity in spec.entities:
-        entries = ", ".join(f"{literal(f.name)}: {literal(value_kind(f.type))}" for f in entity.fields)
-        kinds.append(f"  {literal(entity.id)}: {{ {entries} }},")
+            kind = value_kind(field.type)
+            note = "  /** Exact decimal text, never a floating-point number. */\n" if kind == "money" else ""
+            lines.append(
+                f"{note}  {literal(field.name)}: {_TS.get(kind, 'string')}{'' if field.required else ' | null'};"
+            )
+        lines += ["}", ""]
+    kinds = "".join(
+        f"\n  {literal(e.id)}: {{ "
+        + ", ".join(f"{literal(f.name)}: {literal(value_kind(f.type))}" for f in e.fields)
+        + (" }," if e.fields else "},")
+        for e in spec.entities
+    )
+    names = " | ".join(literal(e.id) for e in spec.entities) or "never"
     lines += [
-        'const FIELD_KINDS: Record<EntityName, Record<string, "string" | "number" | "boolean" | "file">> = {',
-        *kinds,
-        "};",
+        f"export type EntityName = {names};",
+        'type Kind = "string" | "number" | "money" | "boolean" | "datetime" | "file" | "reference";',
+        "",
+        f"const FIELDS: Record<EntityName, Record<string, Kind>> = {{{kinds}{chr(10) if kinds else ''}}};",
+        shared("records.ts").rstrip("\n"),
         "",
     ]
-    lines.append(_HELPERS)
     return "\n".join(lines)
 
 
-_HELPERS = """type AnyStore = Store<Entity> & {
-  create(values: object): Promise<Entity>;
-  update(id: string, values: object): Promise<Entity>;
-};
-
-/** Converts submitted form data to a typed record; creates it, or updates the record with `id`. */
-export async function saveRecord(entity: EntityName, data: FormData, id?: string): Promise<void> {
-  const record: Record<string, string | number | boolean | null> = {};
-  for (const [name, kind] of Object.entries(FIELD_KINDS[entity])) {
-    const raw = data.get(name);
-    if (kind === "boolean") record[name] = raw !== null;
-    else if (raw instanceof File) record[name] = raw.name || null;
-    else if (raw === null || raw === "") record[name] = null;
-    else if (kind === "number") record[name] = Number(raw);
-    else record[name] = raw;
-  }
-  const store = stores[entity] as unknown as AnyStore;
-  if (id) await store.update(id, record);
-  else await store.create(record);
-}
-
-export async function deleteRecord(entity: EntityName, id: string): Promise<void> {
-  await (stores[entity] as unknown as AnyStore).remove(id);
-}
-
-/** The value to show in a form control when editing a record. */
-export function fieldValue(record: Entity | undefined, name: string): string | undefined {
-  if (!record) return undefined;
-  const value = (record as unknown as Record<string, unknown>)[name];
-  return value === null || value === undefined ? "" : String(value);
-}
-
-/** A short human label for a record: its first non-empty field, or a shortened id. */
-export function displayName(entity: EntityName, record: Entity): string {
-  const values = record as unknown as Record<string, unknown>;
-  for (const name of Object.keys(FIELD_KINDS[entity])) {
-    const value = values[name];
-    if (value !== null && value !== undefined && value !== "") return formatValue(value);
-  }
-  return record.id.slice(0, 8);
-}
-
-export function displayRef(entity: EntityName, id: unknown): string {
-  if (typeof id !== "string" || !id) return "—";
-  const match = (stores[entity].list() as readonly Entity[]).find((r) => r.id === id);
-  return match ? displayName(entity, match) : id.slice(0, 8);
-}
-
-export function formatValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "number") return value.toLocaleString();
-  return String(value);
-}
-"""
-
-
-_OPENAPI_TYPE = {
+_OPENAPI_TYPE: dict[FieldType, dict[str, Any]] = {
     FieldType.INTEGER: {"type": "integer"},
     FieldType.DECIMAL: {"type": "number"},
-    FieldType.MONEY: {"type": "number"},
+    FieldType.MONEY: {"type": "string", "pattern": f"^{MONEY_PATTERN}$", "description": "Exact decimal text."},
     FieldType.BOOLEAN: {"type": "boolean"},
     FieldType.DATE: {"type": "string", "format": "date"},
     FieldType.DATETIME: {"type": "string", "format": "date-time"},
-    FieldType.FILE: {"type": "string", "description": "File name or storage reference."},
+    FieldType.FILE: {"$ref": "#/components/schemas/_FileRef"},
+}
+_FILE_REF: dict[str, Any] = {
+    "type": "object",
+    "title": "A stored file",
+    "properties": {
+        "id": {"type": "string"},
+        "name": {"type": "string"},
+        "size": {"type": "integer"},
+        "type": {"type": "string"},
+    },
+    "required": ["id", "name", "size", "type"],
+    "additionalProperties": False,
 }
 
 
-def _schema(entity: DataEntity) -> dict[str, object]:
-    properties: dict[str, object] = {"id": {"type": "string", "readOnly": True}}
+def _schemas(entity: DataEntity) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(what the server returns, what a client sends)"""
+    properties: dict[str, Any] = {}
     for field in entity.fields:
-        prop: dict[str, object] = dict(_OPENAPI_TYPE.get(field.type, {"type": "string"}))
+        prop = dict(_OPENAPI_TYPE.get(field.type, {"type": "string"}))
         if field.type is FieldType.ENUM and field.enum_values:
             prop["enum"] = list(field.enum_values)
         if field.type is FieldType.REFERENCE and field.reference_entity_id:
@@ -305,77 +215,180 @@ def _schema(entity: DataEntity) -> dict[str, object]:
         if not field.required:
             prop = {"anyOf": [prop, {"type": "null"}]}
         properties[field.name] = prop
-    return {
+    required = [f.name for f in entity.fields if f.required]
+    write = {
         "type": "object",
-        "title": entity.name,
+        "title": f"{entity.name} to save",
         "properties": properties,
-        "required": ["id", *[f.name for f in entity.fields if f.required]],
+        "required": required,
         "additionalProperties": False,
     }
+    read = write | {
+        "title": entity.name,
+        "properties": {"id": {"type": "string"}, "_version": {"type": "integer", "minimum": 1}} | properties,
+        "required": ["id", "_version", *required],
+    }
+    return read, write
 
 
-def openapi_json(spec: ApplicationSpec, generator: str, spec_revision: int | None) -> str:
-    paths: dict[str, object] = {}
-    schemas: dict[str, object] = {}
+def _json(schema: dict[str, Any]) -> dict[str, Any]:
+    return {"content": {"application/json": {"schema": schema}}}
+
+
+def _query(name: str, description: str, schema: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {"name": name, "in": "query", "description": description, "schema": schema or {"type": "string"}}
+
+
+def openapi_json(spec: ApplicationSpec, access: AccessModel, generator: str, spec_revision: int | None) -> str:
+    paths: dict[str, Any] = {}
+    schemas: dict[str, Any] = {}
+    id_param = {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}
+    if_match = {
+        "name": "If-Match",
+        "in": "header",
+        "required": True,
+        "description": 'The _version the client read, in quotes: "3". Refuse with 412 if the record has moved on.',
+        "schema": {"type": "string"},
+    }
+
+    def operation(entity: DataEntity, action: str, **rest: Any) -> dict[str, Any]:
+        roles = access.roles(entity.id, action)
+        out: dict[str, Any] = rest
+        out["responses"] = rest["responses"] | {"401": {"description": "Not signed in"}}
+        if roles is not None:
+            out["x-required-roles"] = roles
+            out["responses"]["403"] = {"description": "None of the caller's roles allows this"}
+        return out
+
     for entity in spec.entities:
         name = type_name(entity.id)
-        ref = {"$ref": f"#/components/schemas/{name}"}
-        schemas[name] = _schema(entity)
+        schemas[name], schemas[f"{name}Input"] = _schemas(entity)
+        record = _json({"$ref": f"#/components/schemas/{name}"})
+        body = {"required": True, **_json({"$ref": f"#/components/schemas/{name}Input"})}
+        invalid = {"422": {"description": "The values break a rule of the schema"}}
+        missing = {"404": {"description": "Not found"}}
+        stale = {"412": {"description": "Someone else changed the record"}}
+        page = {
+            "type": "object",
+            "properties": {
+                "items": {"type": "array", "items": {"$ref": f"#/components/schemas/{name}"}},
+                "next_cursor": {"type": ["string", "null"]},
+            },
+            "required": ["items", "next_cursor"],
+        }
+        sortable = [f.name for f in entity.fields if f.type not in (FieldType.FILE, FieldType.REFERENCE)]
         paths[f"/{entity.id}"] = {
+            "get": operation(
+                entity,
+                "read",
+                operationId=f"list{name}",
+                summary=f"List {entity.name} records, one page at a time",
+                parameters=[
+                    _query("q", "Text to look for in any field."),
+                    _query(
+                        "sort",
+                        "Field to sort by; a leading '-' reverses the order.",
+                        {"type": "string", "enum": [f"{sign}{f}" for f in sortable for sign in ("", "-")]}
+                        if sortable
+                        else None,
+                    ),
+                    _query("cursor", "next_cursor of the previous page."),
+                    _query("limit", "Page size.", {"type": "integer", "minimum": 1, "maximum": 100, "default": 25}),
+                ],
+                responses={"200": {"description": "OK", **_json(page)}},
+            ),
+            "post": operation(
+                entity,
+                "create",
+                operationId=f"create{name}",
+                summary=f"Create a {entity.name} record",
+                requestBody=body,
+                responses={"201": {"description": "Created", **record}} | invalid,
+            ),
+        }
+        paths[f"/{entity.id}/{{id}}"] = {
+            "get": operation(
+                entity,
+                "read",
+                operationId=f"get{name}",
+                summary=f"Get one {entity.name} record",
+                parameters=[id_param],
+                responses={"200": {"description": "OK", **record}} | missing,
+            ),
+            "put": operation(
+                entity,
+                "update",
+                operationId=f"update{name}",
+                summary=f"Replace a {entity.name} record",
+                parameters=[id_param, if_match],
+                requestBody=body,
+                responses={"200": {"description": "OK", **record}} | missing | stale | invalid,
+            ),
+            "delete": operation(
+                entity,
+                "delete",
+                operationId=f"delete{name}",
+                summary=f"Delete a {entity.name} record",
+                parameters=[id_param, if_match],
+                responses={"204": {"description": "Deleted"}} | missing | stale,
+            ),
+        }
+    if any(f.type is FieldType.FILE for e in spec.entities for f in e.fields):
+        schemas["_FileRef"] = _FILE_REF
+        signed_in = {"401": {"description": "Not signed in"}}
+        paths["/_files"] = {
+            "post": {
+                "operationId": "uploadFile",
+                "summary": "Store a file. Limit its size, check its type and scan it before anyone can download it.",
+                "requestBody": {
+                    "required": True,
+                    "content": {
+                        "multipart/form-data": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {"file": {"type": "string", "format": "binary"}},
+                                "required": ["file"],
+                            }
+                        }
+                    },
+                },
+                "responses": {
+                    "201": {"description": "Stored", **_json({"$ref": "#/components/schemas/_FileRef"})},
+                    "413": {"description": "Too large"},
+                }
+                | signed_in,
+            }
+        }
+        paths["/_files/{id}"] = {
             "get": {
-                "operationId": f"list{name}",
-                "summary": f"List {entity.name} records",
+                "operationId": "downloadFile",
+                "summary": "Download a file. Allow it only to someone who may read a record that refers to it.",
+                "parameters": [id_param],
                 "responses": {
                     "200": {
                         "description": "OK",
-                        "content": {"application/json": {"schema": {"type": "array", "items": ref}}},
-                    }
-                },
-            },
-            "post": {
-                "operationId": f"create{name}",
-                "summary": f"Create a {entity.name} record",
-                "requestBody": {"required": True, "content": {"application/json": {"schema": ref}}},
-                "responses": {"201": {"description": "Created", "content": {"application/json": {"schema": ref}}}},
-            },
-        }
-        id_param = [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}]
-        paths[f"/{entity.id}/{{id}}"] = {
-            "put": {
-                "operationId": f"update{name}",
-                "summary": f"Replace a {entity.name} record",
-                "parameters": id_param,
-                "requestBody": {"required": True, "content": {"application/json": {"schema": ref}}},
-                "responses": {
-                    "200": {"description": "OK", "content": {"application/json": {"schema": ref}}},
+                        "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+                    },
+                    "403": {"description": "The caller may not read a record that refers to the file"},
                     "404": {"description": "Not found"},
-                },
-            },
-            "delete": {
-                "operationId": f"delete{name}",
-                "summary": f"Delete a {entity.name} record",
-                "parameters": id_param,
-                "responses": {"204": {"description": "Deleted"}, "404": {"description": "Not found"}},
-            },
-            "get": {
-                "operationId": f"get{name}",
-                "summary": f"Get one {entity.name} record",
-                "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
-                "responses": {
-                    "200": {"description": "OK", "content": {"application/json": {"schema": ref}}},
-                    "404": {"description": "Not found"},
-                },
-            },
+                }
+                | signed_in,
+            }
         }
     document = {
         "openapi": "3.1.0",
         "info": {
             "title": f"{spec.metadata.name} data API",
             "version": f"r{spec_revision}" if spec_revision is not None else "unsaved",
-            "description": f"Contract for the backend of the generated app ({generator}). Derived from the spec's "
-            "data entities; the generated app uses an in-browser store until a backend implements this.",
+            "description": f"What the backend of the generated app ({generator}) must provide. Derived from the "
+            "specification's data entities and access rules. x-required-roles lists the roles of which the caller "
+            "needs one; the backend must check it on every request, because hiding a button protects nothing.",
         },
+        "security": [{"signIn": []}],
         "paths": paths,
-        "components": {"schemas": schemas},
+        "components": {
+            "schemas": schemas,
+            "securitySchemes": {"signIn": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}},
+        },
     }
     return json.dumps(document, indent=2, sort_keys=True) + "\n"

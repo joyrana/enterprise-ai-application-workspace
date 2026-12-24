@@ -5,6 +5,18 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 7: Trustworthy generated apps (ADR-0025)
+
+- Access rules decide what each role sees, and the generated API contract lists the roles for every
+  operation. A confirmed rule that cannot be enforced exactly stops generation.
+- Sign-in with OpenID Connect, chosen with the backend address in `config.json` at start.
+- Money as exact text, versions against lost updates, paging, sorting, search and real files.
+- Angular apps have everything React apps have, and build in the isolated runner.
+- Each app comes with a lockfile, an error boundary and its own tests.
+- Not generated: business rules, integrations and conditions on access rules (reported).
+- Evidence: 14 browser tests. For both frameworks, a read-only role sees no edit actions and the
+  test backend refuses the same calls.
+
 ### Phase 6: Observability and cost control (ADR-0024)
 
 - Prometheus metrics on a private port, OpenTelemetry traces that follow a run into the worker, and

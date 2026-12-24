@@ -21,6 +21,8 @@ ELEMENTS = frozenset(
         "h1", "h2", "h3", "h4", "p", "section", "form", "div", "strong", "span", "label",
         "input", "textarea", "select", "option", "button", "table", "th", "td", "tr", "ng-container",
         "mat-form-field", "mat-label", "mat-hint", "mat-error", "mat-checkbox",
+        "app-reference-name", "app-file-link", "app-file-field", "app-confirm-delete",
+        "app-search-records", "app-pages",
     }
 )  # fmt: skip
 
@@ -30,12 +32,14 @@ ATTRIBUTES: dict[str, tuple[str, ...] | None] = {
     "class": (
         "subtle", "stat", "stat-label", "stat-value", "toolbar", "actions", "unsupported", "danger",
         "message message-info", "message message-warning", "message message-error", "message message-success",
-        "file-field", "mat-mdc-row", "mat-mdc-cell empty", "summary",
+        "file-field", "mat-mdc-row", "mat-mdc-cell empty", "summary", "sort",
     ),
     "role": ("status", "alert", "group", "toolbar"),
     "type": ("text", "number", "date", "datetime-local", "file", "submit", "button"),
     "appearance": ("outline",),
     "step": ("any",),
+    "inputmode": ("decimal",),
+    "autocomplete": ("off",),
     "value": ("",),
     "required": (),
     "matInput": (),
@@ -50,7 +54,17 @@ ATTRIBUTES: dict[str, tuple[str, ...] | None] = {
     "formControlName": None,
     "matColumnDef": None,
     "[attr.aria-label]": None,
+    "[attr.aria-sort]": None,
     "[attr.colspan]": None,
+    "[entity]": None,
+    "[id]": None,
+    "[file]": None,
+    "[record]": None,
+    "[records]": None,
+    "[label]": None,
+    "[current]": None,
+    "[required]": None,
+    "(picked)": None,
     "[formGroup]": None,
     "[dataSource]": None,
     "[value]": None,
@@ -117,7 +131,7 @@ def interpolate(expression: str) -> str:
 
 def control_flow(text: str) -> str:
     """An ``@if``/``@for`` line or a closing brace, built from checked parts."""
-    if text == "}" or re.fullmatch(r"@(if|for) \([A-Za-z0-9_.,;:()$ \[\]=>!-]{1,200}\) \{", text):
+    if text in ("}", "} @else {") or re.fullmatch(r"@(if|for) \([A-Za-z0-9_.,;:()$ \[\]=>!-]{1,200}\) \{", text):
         return text
     raise GenerationError(f"unsafe control-flow block {text!r}")
 

@@ -59,6 +59,10 @@ def _short(v: object) -> bool:
     return isinstance(v, str) and 0 < len(v) <= 200
 
 
+def _decimal(v: object) -> bool:
+    return isinstance(v, str) and re.fullmatch(r"-?\d+(\.\d+)?", v) is not None
+
+
 def _one_of(*values: str) -> Check:
     return lambda v: isinstance(v, str) and v in values
 
@@ -185,6 +189,8 @@ class DataBindings:
     current_route: str = ""
     #: screen id -> route, for row actions that open another screen.
     screen_routes: dict[str, str] = field(default_factory=dict)
+    #: (entity id, field name) -> kind of value.
+    kinds: dict[tuple[str, str], str] = field(default_factory=dict)
 
 
 class Printer:
@@ -192,34 +198,40 @@ class Printer:
 
     def __init__(self, bindings: DataBindings | None = None) -> None:
         self.bindings = bindings or DataBindings()
+        #: module -> names the screen imports from the app's own files.
+        self.local: dict[str, set[str]] = {}
+        #: Permission checks the screen uses ("can", "canOpen").
+        self.access: set[str] = set()
         self.form_args: dict[str, str] = {}
         self.bound_forms: set[str] = set()
         self.data_hooks: list[str] = []
         #: bound form variable -> (entity id, editing variable)
         self.form_entities: dict[str, tuple[str, str]] = {}
         self.uses_search_params = False
-        self.uses_confirm = False
-        self.row_action_markup: list[str] = []
-        self.data_imports: set[str] = set()
-        self.store_imports: set[str] = set()
         self.forms: list[str] = []
         #: form variable -> field name -> label, for the error summary.
         self.labels: dict[str, dict[str, str]] = {}
         self.uses_navigate = False
         self.extra_components: set[str] = set()
 
+    def need(self, module: str, *names: str) -> None:
+        self.local.setdefault(module, set()).update(names)
+
     def _defaults(self, node: RenderNode, form_var: str | None) -> str:
         """Initial values when a bound form edits an existing record."""
         if form_var not in self.form_entities:
             return ""
-        _, editing = self.form_entities[str(form_var)]
+        entity, editing = self.form_entities[str(form_var)]
         name = node.props.get("name")
         if not isinstance(name, str):
             return ""
+        value = f"fieldValue({literal(entity)}, {editing}.record, {literal(name)})"
         if node.component in ("Input", "Textarea", "Select"):
-            return f" defaultValue={{fieldValue({editing}, {literal(name)})}}"
+            self.need("../data/entities", "fieldValue")
+            return f" defaultValue={{{value}}}"
         if node.component == "Checkbox":
-            return f' defaultChecked={{fieldValue({editing}, {literal(name)}) === "true"}}'
+            self.need("../data/entities", "fieldValue")
+            return f' defaultChecked={{{value} === "true"}}'
         return ""
 
     def _behaviour(self, node: RenderNode, form_var: str | None) -> str:
@@ -231,6 +243,7 @@ class Printer:
         if node.component == "form":
             var = f"form{len(self.forms) + 1}"
             self.forms.append(var)
+            self.need("../forms", "useFormState")
             out += f" noValidate onSubmit={{{var}.onSubmit}}"
             self._bind_form(node, var)
         if node.component == "Checkbox" and form_var is not None:
@@ -256,120 +269,153 @@ class Printer:
             return
         entity = literal(ir.entity_id)
         self.bound_forms.add(var)
-        self.data_imports |= {"saveRecord", "stores", "fieldValue", "displayName"}
-        self.store_imports.add("useRecord")
+        self.need("../data/entities", "saveRecord")
+        self.need("../forms", "formValues")
+        self.need("../components/Records", "RecordForm", "useRecord")
         self.uses_search_params = True
         editing = f"editing{len(self.form_entities) + 1}"
         self.form_entities[var] = (ir.entity_id, editing)
-        self.data_hooks.append(f'const {editing} = useRecord(stores[{entity}], searchParams.get("id"));')
+        self.data_hooks.append(f'const {editing} = useRecord({entity}, searchParams.get("id"));')
+        names = ", ".join(literal(f.name) for f in ir.fields)
+        save = f"await saveRecord({entity}, formValues(form, [{names}]), {editing}.record);"
         route = self.bindings.list_routes.get(ir.entity_id)
         if route and route != self.bindings.current_route:
             self.uses_navigate = True
-            self.form_args[var] = (
-                f"{{ save: async (data) => {{ await saveRecord({entity}, data, {editing}?.id); "
-                f"navigate({literal(route)}); }} }}"
-            )
-        else:
-            self.form_args[var] = f"{{ save: (data) => saveRecord({entity}, data, {editing}?.id) }}"
+            save += f" navigate({literal(route)});"
+        self.form_args[var] = f"{{ save: async (form) => {{ {save} }} }}"
 
-    def _hook(self, kind: str, entity: str) -> str:
-        var = f"{kind}{len(self.data_hooks) + 1}"
-        self.data_hooks.append(f"const {var} = useEntityList(stores[{literal(entity)}]);")
-        self.store_imports.add("useEntityList")
-        self.data_imports.add("stores")
-        return var
+    def _cell(self, entity: str, column: str) -> str:
+        """The content of a table cell for one field."""
+        ref = self.bindings.references.get((entity, column))
+        if ref in self.bindings.entities:
+            self.need("../components/Records", "ReferenceName")
+            self.need("../data/entities", "referenceId")
+            return f"<ReferenceName entity={{{literal(str(ref))}}} id={{referenceId(row, {literal(column)})}} />"
+        if self.bindings.kinds.get((entity, column)) == "file":
+            self.need("../components/Records", "FileLink")
+            self.need("../data/entities", "fileValue")
+            return f"<FileLink file={{fileValue(row, {literal(column)})}} />"
+        self.need("../data/entities", "display")
+        return f"{{display({literal(entity)}, row, {literal(column)})}}"
 
-    def _subscribe(self, entity: str) -> None:
-        """Re-render when a referenced entity's records load or change (the HTTP store loads lazily)."""
-        hook = f"useEntityList(stores[{literal(entity)}]);"
-        if hook not in self.data_hooks:
-            self.data_hooks.append(hook)
-            self.store_imports.add("useEntityList")
-            self.data_imports.add("stores")
-
-    def _bound_table(self, node: RenderNode, ir: IrTable, pad: str, attrs: str, depth: int) -> list[str]:
+    def _row_actions(self, ir: IrTable, pad: str) -> list[str]:
         assert ir.entity_id is not None
-        header, body = node.children[0], node.children[1]
-        row_c = body.children[0].component
-        empty_cell = body.children[0].children[0]
-        cell_c = empty_cell.component
-        rows = self._hook("rows", ir.entity_id)
-        self.data_imports.add("formatValue")
-        cells = []
-        for column in ir.columns:
-            key = literal(column.key)
-            ref = self.bindings.references.get((ir.entity_id, column.key))
-            if column.type == "reference" and ref in self.bindings.entities:
-                self.data_imports.add("displayRef")
-                self._subscribe(str(ref))
-                cells.append(f"<{cell_c}>{{displayRef({literal(ref)}, row[{key}])}}</{cell_c}>")
-            else:
-                cells.append(f"<{cell_c}>{{formatValue(row[{key}])}}</{cell_c}>")
         entity = literal(ir.entity_id)
+        out: list[str] = []
         for action in ir.row_actions:
             if action.action == "edit-record" and action.target_screen in self.bindings.screen_routes:
                 self.uses_navigate = True
+                self.access.add("can")
                 self.extra_components.add("Button")
-                self.data_imports.add("displayName")
-                route = literal(self.bindings.screen_routes[action.target_screen])
-                cells_actions = (
-                    f'<Button size="small" aria-label={{`{action.label} ${{displayName({entity}, row)}}`}} '
-                    f"onClick={{() => navigate(`${{{route}}}?id=${{encodeURIComponent(row.id)}}`)}}>"
-                    f"{{{literal(action.label)}}}</Button>"
-                )
-                self.row_action_markup.append(cells_actions)
+                self.need("../data/entities", "displayName")
+                target = literal(self.bindings.screen_routes[action.target_screen] + "?id=")
+                out += [
+                    f'{pad}{{can({entity}, "update") && (',
+                    f"{pad}  <Button",
+                    f'{pad}    size="small"',
+                    f"{pad}    aria-label={{{literal(action.label + ' ')} + displayName({entity}, row)}}",
+                    f"{pad}    onClick={{() => navigate({target} + encodeURIComponent(row.id))}}",
+                    f"{pad}  >",
+                    f"{pad}    {{{literal(action.label)}}}",
+                    f"{pad}  </Button>",
+                    f"{pad})}}",
+                ]
             elif action.action == "delete-record":
-                self.uses_confirm = True
-                self.data_imports |= {"displayName", "deleteRecord"}
-                self.row_action_markup.append(
-                    f"<ConfirmDelete name={{displayName({entity}, row)}} "
-                    f"onConfirm={{() => deleteRecord({entity}, row.id)}} />"
-                )
-        if self.row_action_markup:
-            cells.append(f"<{cell_c}>{''.join(self.row_action_markup)}</{cell_c}>")
-            self.row_action_markup = []
-        lines = [f"{pad}<{node.component}{attrs}>"]
-        lines.extend(self.nodes([header], len(pad) // 2 + 1, depth + 1))
+                self.access.add("can")
+                self.need("../components/ConfirmDelete", "ConfirmDelete")
+                self.need("../data/entities", "displayName", "deleteRecord")
+                out += [
+                    f'{pad}{{can({entity}, "delete") && (',
+                    f"{pad}  <ConfirmDelete name={{displayName({entity}, row)}} "
+                    f"onConfirm={{() => deleteRecord({entity}, row)}} />",
+                    f"{pad})}}",
+                ]
+        return out
+
+    def _bound_table(self, node: RenderNode, ir: IrTable, pad: str, attrs: str) -> list[str]:
+        assert ir.entity_id is not None
+        header, body = node.children[0], node.children[1]
+        header_row = header.children[0]
+        empty_cell = body.children[0].children[0]
+        row_c, cell_c = body.children[0].component, empty_cell.component
+        rows = f"rows{len(self.data_hooks) + 1}"
+        self.data_hooks.append(f"const {rows} = useRecords({literal(ir.entity_id)});")
+        self.need("../components/Records", "useRecords", "SearchRecords", "Pages")
+        label = literal(ir.caption)
         p = pad + "  "
+        lines = [
+            f"{pad}<SearchRecords records={{{rows}}} label={{{label}}} />",
+            f"{pad}<{node.component}{attrs}>",
+            f"{p}<{header.component}>",
+            f"{p}  <{header_row.component}>",
+        ]
+        for i, cell in enumerate(header_row.children):
+            column = ir.columns[i] if i < len(ir.columns) else None
+            kind = self.bindings.kinds.get((ir.entity_id, column.key)) if column else None
+            sort = (
+                f" {{...{rows}.sortable({literal(column.key)})}}"
+                if column and kind not in (None, "file", "reference")
+                else ""
+            )
+            lines.append(f"{p}    <{cell.component}{sort}>{{{literal(cell.text or '')}}}</{cell.component}>")
+        actions = self._row_actions(ir, p + "          ")
+        empty = f"{rows}.message({literal(empty_cell.text or '')})"
         lines += [
+            f"{p}  </{header_row.component}>",
+            f"{p}</{header.component}>",
             f"{p}<{body.component}>",
-            f"{p}  {{{rows}.length === 0 ? (",
+            f"{p}  {{{rows}.items.length === 0 ? (",
             f"{p}    <{row_c}>",
-            *[f"{p}      {line.strip()}" for line in self.nodes([empty_cell], 0, depth + 1)],
+            f"{p}      <{cell_c}{_props(empty_cell)}>{{{empty}}}</{cell_c}>",
             f"{p}    </{row_c}>",
             f"{p}  ) : (",
-            f"{p}    {rows}.map((row) => (",
+            f"{p}    {rows}.items.map((row) => (",
             f"{p}      <{row_c} key={{row.id}}>",
-            *[f"{p}        {c}" for c in cells],
+            *[f"{p}        <{cell_c}>{self._cell(ir.entity_id, c.key)}</{cell_c}>" for c in ir.columns],
+            *([f"{p}        <{cell_c}>", *actions, f"{p}        </{cell_c}>"] if ir.row_actions else []),
             f"{p}      </{row_c}>",
             f"{p}    ))",
             f"{p}  )}}",
             f"{p}</{body.component}>",
             f"{pad}</{node.component}>",
+            f"{pad}<Pages records={{{rows}}} label={{{label}}} />",
         ]
         return lines
 
-    def _reference_field(self, node: RenderNode, ref: str, pad: str, attrs: str, form_var: str | None) -> list[str]:
-        select = node.children[0]
-        option_c = "option"
-        options = self._hook("options", ref)
-        self.data_imports.add("displayName")
-        return [
-            f"{pad}<{node.component}{attrs}>",
-            # Keyed by the option count so an edited record's value is applied once its options have loaded.
-            f"{pad}  <{select.component}{_props(select)}{self._defaults(select, form_var)} key={{{options}.length}}>",
-            f'{pad}    <{option_c} value="">{{{literal("Select…")}}}</{option_c}>',
-            f"{pad}    {{{options}.map((record) => (",
-            f"{pad}      <{option_c} key={{record.id}} value={{record.id}}>",
-            f"{pad}        {{displayName({literal(ref)}, record)}}",
-            f"{pad}      </{option_c}>",
-            f"{pad}    ))}}",
-            f"{pad}  </{select.component}>",
-            f"{pad}</{node.component}>",
-        ]
+    def _special_field(
+        self, node: RenderNode, ir: IrField, pad: str, attrs: str, form_var: str | None
+    ) -> list[str] | None:
+        """Fields that need more than a plain control: references, files and money."""
+        control = node.children[0]
+        name = f" name={{{literal(ir.name)}}}"
+        required = " required" if ir.required or any(v.kind == "required" for v in ir.validation) else ""
+        if ir.options_from_entity in self.bindings.entities:
+            ref = literal(str(ir.options_from_entity))
+            inner = f"<ReferenceSelect entity={{{ref}}}{name}{required}{self._defaults(control, form_var)} />"
+            self.need("../components/Inputs", "ReferenceSelect")
+        elif ir.input == "file":
+            current = ""
+            if form_var in self.form_entities:
+                editing = self.form_entities[str(form_var)][1]
+                self.need("../data/entities", "fileValue")
+                current = f" current={{fileValue({editing}.record, {literal(ir.name)})}}"
+            inner = f"{{(fieldProps) => <FileField {{...fieldProps}}{name}{required}{current} />}}"
+            self.need("../components/Inputs", "FileField")
+        elif ir.number_kind == "money":
+            limits = "".join(
+                f" {v}={{{literal(str(control.props[v]))}}}" for v in ("min", "max") if _decimal(control.props.get(v))
+            )
+            inner = f"<MoneyInput{name}{required}{limits}{self._defaults(control, form_var)} />"
+            self.need("../components/Inputs", "MoneyInput")
+        else:
+            return None
+        return [f"{pad}<{node.component}{attrs}>", f"{pad}  {inner}", f"{pad}</{node.component}>"]
 
     def declarations(self) -> list[str]:
         out = ["const navigate = useNavigate();"] if self.uses_navigate else []
+        if self.access:
+            self.need("../components/Access", "useAccess")
+            out.append(f"const {{ {', '.join(sorted(self.access))} }} = useAccess();")
         if self.uses_search_params:
             out.append("const [searchParams] = useSearchParams();")
         out += self.data_hooks
@@ -446,15 +492,21 @@ class Printer:
                 and ir.entity_id in self.bindings.entities
                 and len(node.children) == 2
             ):
-                lines.extend(self._bound_table(node, ir, pad, attrs, depth))
+                lines.extend(self._bound_table(node, ir, pad, attrs))
                 continue
-            if (
-                tag == "Field"
-                and isinstance(ir, IrField)
-                and ir.options_from_entity in self.bindings.entities
-                and len(node.children) == 1
-            ):
-                lines.extend(self._reference_field(node, str(ir.options_from_entity), pad, attrs, form_var))
+            if tag == "Field" and isinstance(ir, IrField) and len(node.children) == 1:
+                special = self._special_field(node, ir, pad, attrs, form_var)
+                if special is not None:
+                    lines.extend(special)
+                    continue
+            route = node.props.get("navigateTo")
+            if isinstance(route, str) and node.text is not None:
+                self.access.add("canOpen")
+                lines += [
+                    f"{pad}{{canOpen({literal(route)}) && (",
+                    f"{pad}  <{tag}{attrs}>{{{literal(node.text)}}}</{tag}>",
+                    f"{pad})}}",
+                ]
                 continue
             only = node.children[0] if len(node.children) == 1 else None
             if tag == "Field" and only is not None and only.component == "input":
@@ -468,17 +520,13 @@ class Printer:
             if node.text is not None and not node.children:
                 lines.append(f"{pad}<{tag}{attrs}>{{{literal(node.text)}}}</{tag}>")
                 continue
-            if tag == "form" and inner_form in self.form_entities:
-                entity, editing = self.form_entities[inner_form]
-                lines.append(f'{pad}<{tag}{attrs} key={{{editing}?.id ?? "new"}}>')
+            bound = self.form_entities.get(inner_form or "") if tag == "form" else None
+            start = len(lines)
+            if bound is not None:
+                entity, editing = bound
                 lines += [
-                    f"{pad}  {{{editing} && (",
-                    f'{pad}    <MessageBar intent="info">',
-                    f"{pad}      <MessageBarBody>",
-                    f"{pad}        {{`Editing ${{displayName({literal(entity)}, {editing})}}`}}",
-                    f"{pad}      </MessageBarBody>",
-                    f"{pad}    </MessageBar>",
-                    f"{pad}  )}}",
+                    f"{pad}<RecordForm entity={{{literal(entity)}}} editing={{{editing}}}>",
+                    f"{pad}<{tag}{attrs} key={{`${{{editing}.key}}/${{{inner_form}.saves}}`}}>",
                 ]
             else:
                 lines.append(f"{pad}<{tag}{attrs}>")
@@ -488,6 +536,9 @@ class Printer:
             if tag == "form" and inner_form is not None:
                 lines.extend(self._form_feedback(inner_form, pad + "  "))
             lines.append(f"{pad}</{tag}>")
+            if bound is not None:
+                lines[start + 1 :] = [f"  {line}" for line in lines[start + 1 :]]
+                lines.append(f"{pad}</RecordForm>")
         return lines
 
 

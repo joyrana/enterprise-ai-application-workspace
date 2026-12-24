@@ -27,8 +27,10 @@ from design_system import (
     UiDocument,
     UiIssue,
     brand_ramp,
+    derive_access,
     derive_document,
     render_screens,
+    screen_needs,
     unenforced_sections,
     validate_document,
 )
@@ -36,11 +38,19 @@ from design_system.ir import Form as IrForm
 from design_system.ir import Table as IrTable
 from design_system.ir import walk
 
-from .data import STORE_TS, entities_ts, openapi_json
+from .data import (
+    access_test_ts,
+    access_ts,
+    entities_ts,
+    openapi_json,
+    reserved_field_issues,
+    shared,
+    value_kind,
+)
 from .jsx import DataBindings, GenerationError, Printer, components_in, is_library_component, literal, needs_layout
 
 GENERATOR = "codegen-react"
-GENERATOR_VERSION = "0.6.1"
+GENERATOR_VERSION = "0.7.0"
 MANIFEST = "workspace-manifest.json"
 
 
@@ -68,6 +78,14 @@ def toolchain() -> dict[str, Any]:
         resources.files(__package__).joinpath("toolchain.json").read_text(encoding="utf-8")
     )
     return data
+
+
+def package_lock(package: str, name: str, engines: dict[str, str]) -> str:
+    """The toolchain's lockfile under this app's name, so `npm ci` installs exactly what was tested."""
+    lock = json.loads(resources.files(package).joinpath("package-lock.json").read_text(encoding="utf-8"))
+    lock["name"] = name
+    lock["packages"][""] |= {"name": name, "engines": engines}
+    return json.dumps(lock, indent=2, ensure_ascii=False) + "\n"
 
 
 def pascal(identifier: str) -> str:
@@ -100,8 +118,10 @@ def _screen_file(screen: RenderedScreen, header: str, contract: DesignSystemCont
     [package] = packages
     printer = Printer(replace(bindings, current_route=screen.route))
     body = printer.nodes(screen.root, 3)
-    used = components_in(screen.root) | printer.extra_components
-    library = sorted(c for c in used if is_library_component(c))
+    declarations = printer.declarations()
+    text = "\n".join(body)
+    candidates = components_in(screen.root) | printer.extra_components
+    library = sorted(c for c in candidates if is_library_component(c) and re.search(rf"<{c}\b", text))
     has_layout = needs_layout(screen.root)
     lines = [header.rstrip("\n"), ""]
     if library:
@@ -113,14 +133,9 @@ def _screen_file(screen: RenderedScreen, header: str, contract: DesignSystemCont
     )
     if router:
         lines.append(f'import {{ {", ".join(router)} }} from "react-router-dom";')
-    if printer.uses_confirm:
-        lines.append('import { ConfirmDelete } from "../components/ConfirmDelete";')
-    if printer.forms:
-        lines.append('import { useFormState } from "../forms";')
-    if printer.data_imports:
-        lines.append(f'import {{ {", ".join(sorted(printer.data_imports))} }} from "../data/entities";')
-    if printer.store_imports:
-        lines.append(f'import {{ {", ".join(sorted(printer.store_imports))} }} from "../data/store";')
+    lines += [
+        f"import {{ {', '.join(sorted(names))} }} from {literal(m)};" for m, names in sorted(printer.local.items())
+    ]
     if has_layout:
         lines.append('import { useLayoutStyles } from "../layout";')
     lines.append("")
@@ -132,7 +147,7 @@ def _screen_file(screen: RenderedScreen, header: str, contract: DesignSystemCont
     lines.append(f"export function {name}() {{")
     if has_layout:
         lines.append("  const layout = useLayoutStyles();")
-    lines.extend(f"  {declaration}" for declaration in printer.declarations())
+    lines.extend(f"  {declaration}" for declaration in declarations)
     lines.append("  return (")
     lines.append("    <>")
     lines.extend(body)
@@ -140,109 +155,6 @@ def _screen_file(screen: RenderedScreen, header: str, contract: DesignSystemCont
     lines.append("  );")
     lines.append("}")
     return "\n".join(lines) + "\n"
-
-
-_FORMS = """import { useState, type FormEvent } from "react";
-
-/**
- * Form state for a generated form: the browser checks the constraints from the specification
- * (required, min, max, lengths, pattern); invalid fields get their message shown by Fluent Field.
- * Forms bound to an entity pass `save`, which stores the record (see src/data); its errors are shown.
- */
-export function useFormState(options: { save?: (data: FormData) => Promise<void> | void } = {}) {
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const [submitted, setSubmitted] = useState(false);
-  const [saveError, setSaveError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-
-  const onSubmit = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const next: Record<string, string> = {};
-    for (const element of Array.from(form.elements)) {
-      if (
-        (element instanceof HTMLInputElement ||
-          element instanceof HTMLSelectElement ||
-          element instanceof HTMLTextAreaElement) &&
-        element.name &&
-        !element.validity.valid
-      ) {
-        next[element.name] = element.validationMessage;
-      }
-    }
-    setErrors(next);
-    setSaveError(null);
-    if (Object.keys(next).length > 0) {
-      setSubmitted(false);
-      return;
-    }
-    if (options.save) {
-      setSaving(true);
-      try {
-        await options.save(new FormData(form));
-      } catch (error) {
-        setSaveError(error instanceof Error ? error.message : "Saving failed.");
-        setSaving(false);
-        return;
-      }
-      setSaving(false);
-    }
-    setSubmitted(true);
-  };
-
-  return { errors, submitted, saveError, saving, onSubmit };
-}
-"""
-
-_CONFIRM = """import {
-  Button,
-  Dialog,
-  DialogActions,
-  DialogBody,
-  DialogContent,
-  DialogSurface,
-  DialogTitle,
-  DialogTrigger,
-} from "@fluentui/react-components";
-import { useState } from "react";
-
-/** Destructive actions are confirmed in a dialog (ADR-0014). */
-export function ConfirmDelete({ name, onConfirm }: { name: string; onConfirm: () => Promise<void> }) {
-  const [open, setOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const confirm = async () => {
-    try {
-      await onConfirm();
-      setOpen(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Deleting failed.");
-    }
-  };
-  return (
-    <Dialog open={open} onOpenChange={(_, data) => setOpen(data.open)}>
-      <DialogTrigger disableButtonEnhancement>
-        <Button size="small" aria-label={`Delete ${name}`}>
-          Delete
-        </Button>
-      </DialogTrigger>
-      <DialogSurface>
-        <DialogBody>
-          <DialogTitle>{`Delete ${name}?`}</DialogTitle>
-          <DialogContent>{error ?? "This cannot be undone."}</DialogContent>
-          <DialogActions>
-            <DialogTrigger disableButtonEnhancement>
-              <Button appearance="secondary">Keep</Button>
-            </DialogTrigger>
-            <Button appearance="primary" onClick={() => void confirm()}>
-              Delete
-            </Button>
-          </DialogActions>
-        </DialogBody>
-      </DialogSurface>
-    </Dialog>
-  );
-}
-"""
 
 
 _LAYOUT = """import { makeStyles, tokens } from "@fluentui/react-components";
@@ -262,83 +174,20 @@ export const useLayoutStyles = makeStyles({
 
 
 def _app_file(screens: list[RenderedScreen], header: str, app_name: str) -> str:
-    imports = [
-        f'import {{ {pascal(s.screen_id)}Screen }} from "./screens/{pascal(s.screen_id)}Screen";' for s in screens
-    ]
-    entries = [
-        f"  {{ path: {literal(s.route)}, label: {literal(s.title)}, element: <{pascal(s.screen_id)}Screen /> }},"
+    imports = "".join(
+        f'import {{ {pascal(s.screen_id)}Screen }} from "./screens/{pascal(s.screen_id)}Screen";\n' for s in screens
+    )
+    entries = "".join(
+        f"  {{ path: {literal(s.route)}, label: {literal(s.title)}, element: <{pascal(s.screen_id)}Screen /> }},\n"
         for s in screens
-    ]
-    fallback = (
-        f'          <Route path="*" element={{<Navigate to={{{literal(screens[0].route)}}} replace />}} />'
-        if screens
-        else '          <Route path="*" element={<Body1>No screens are specified yet.</Body1>} />'
     )
     return (
         header
         + "\n"
-        + f"import {{ {'' if screens else 'Body1, '}FluentProvider, Title3, makeStyles, tokens }} "
-        + 'from "@fluentui/react-components";\n'
-        + 'import type { ReactElement } from "react";\n'
-        + f"import {{ BrowserRouter, NavLink, {'Navigate, ' if screens else ''}Route, Routes }} "
-        + 'from "react-router-dom";\n'
-        + 'import { appTheme } from "./theme";\n'
-        + "\n".join(imports)
-        + ("\n" if imports else "")
-        + "\n"
-        + "const SCREENS: { path: string; label: string; element: ReactElement }[] = [\n"
-        + "\n".join(entries)
-        + ("\n" if entries else "")
-        + "];\n\n"
-        + "const useStyles = makeStyles({\n"
-        + '  shell: { display: "grid", gridTemplateColumns: "minmax(180px, 240px) 1fr", minHeight: "100vh" },\n'
-        + "  nav: {\n"
-        + "    padding: tokens.spacingHorizontalL,\n"
-        + "    backgroundColor: tokens.colorNeutralBackground2,\n"
-        + "    borderRight: `${tokens.strokeWidthThin} solid ${tokens.colorNeutralStroke2}`,\n"
-        + "  },\n"
-        + '  list: { listStyleType: "none", margin: 0, padding: 0, display: "grid", gap: tokens.spacingVerticalS },\n'
-        + "  link: { color: tokens.colorBrandForegroundLink },\n"
-        + "  main: {\n"
-        + "    padding: tokens.spacingHorizontalXXL,\n"
-        + '    display: "grid",\n'
-        + "    gap: tokens.spacingVerticalL,\n"
-        + '    alignContent: "start",\n'
-        + "    minWidth: 0,\n"
-        + "  },\n"
-        + "});\n\n"
-        + "export function App() {\n"
-        + "  const styles = useStyles();\n"
-        + "  return (\n"
-        + "    <FluentProvider theme={appTheme}>\n"
-        + "      <BrowserRouter>\n"
-        + "        <div className={styles.shell}>\n"
-        + '          <nav aria-label="Screens" className={styles.nav}>\n'
-        + f'            <Title3 as="p">{{{literal(app_name)}}}</Title3>\n'
-        + "            <ul className={styles.list}>\n"
-        + "              {SCREENS.map((s) => (\n"
-        + "                <li key={s.path}>\n"
-        + "                  <NavLink className={styles.link} to={s.path}>\n"
-        + "                    {s.label}\n"
-        + "                  </NavLink>\n"
-        + "                </li>\n"
-        + "              ))}\n"
-        + "            </ul>\n"
-        + "          </nav>\n"
-        + "          <main className={styles.main}>\n"
-        + "            <Routes>\n"
-        + "              {SCREENS.map((s) => (\n"
-        + "                <Route key={s.path} path={s.path} element={s.element} />\n"
-        + "              ))}\n"
-        + fallback.replace("          <Route", "              <Route")
-        + "\n"
-        + "            </Routes>\n"
-        + "          </main>\n"
-        + "        </div>\n"
-        + "      </BrowserRouter>\n"
-        + "    </FluentProvider>\n"
-        + "  );\n"
-        + "}\n"
+        + shared("react/App.tsx")
+        .replace("/* imports */\n", imports)
+        .replace("  /* screens */\n", entries)
+        .replace('"/* title */"', literal(app_name))
     )
 
 
@@ -355,6 +204,7 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
             "build": "tsc -p tsconfig.json && vite build",
             "preview": "vite preview",
             "typecheck": "tsc -p tsconfig.json",
+            "test": 'node --test "tests/*.test.ts"',
         },
         "dependencies": tools["dependencies"],
         "devDependencies": tools["devDependencies"],
@@ -370,6 +220,7 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
             "noUncheckedIndexedAccess": True,
             "noUnusedLocals": True,
             "noUnusedParameters": True,
+            "noImplicitOverride": True,
             "isolatedModules": True,
             "skipLibCheck": True,
             "types": ["vite/client"],
@@ -380,6 +231,7 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
     html_title = html.escape(" ".join(title.split()))
     return {
         "package.json": json.dumps(package, indent=2) + "\n",
+        "package-lock.json": package_lock("codegen_react", name, package["engines"]),
         "tsconfig.json": json.dumps(tsconfig, indent=2) + "\n",
         "vite.config.ts": header
         + '\nimport react from "@vitejs/plugin-react";\nimport { defineConfig } from "vite";\n\n'
@@ -398,17 +250,55 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
             "  </body>\n"
             "</html>\n"
         ),
-        "src/main.tsx": header
-        + '\nimport { StrictMode } from "react";\nimport { createRoot } from "react-dom/client";\n'
-        + 'import { App } from "./App";\n\n'
-        + 'const root = document.getElementById("root");\n'
-        + 'if (!root) throw new Error("missing #root");\n'
-        + "createRoot(root).render(\n  <StrictMode>\n    <App />\n  </StrictMode>,\n);\n",
+        "public/config.json": "{}\n",
+        "src/main.tsx": header + "\n" + shared("react/main.tsx"),
         "src/layout.ts": header + "\n" + _LAYOUT,
-        "src/forms.ts": header + "\n" + _FORMS,
-        "src/components/ConfirmDelete.tsx": header + "\n" + _CONFIRM,
+        "src/forms.ts": header + "\n" + shared("react/forms.ts"),
+        "src/session.ts": header + "\n" + shared("session.ts"),
+        "src/data/decimal.ts": header + "\n" + shared("decimal.ts"),
+        "src/data/pager.ts": header + "\n" + shared("pager.ts"),
+        "src/data/store.ts": header + "\n" + shared("store.ts"),
+        "tests/store.test.ts": header + "\n" + shared("store.test.ts"),
+        **{
+            f"src/components/{part}.tsx": header + "\n" + shared(f"react/{part}.tsx")
+            for part in ("Access", "ConfirmDelete", "ErrorBoundary", "Inputs", "Records")
+        },
         ".gitignore": "node_modules/\ndist/\n",
     }
+
+
+BACKEND_README = """```bash
+npm ci
+npm test
+{serve}
+npm run build
+```
+
+## Connecting it
+
+`public/config.json` is read when the app starts, so one build works in every environment. While it
+is empty the app is a preview: records stay in the browser, and you choose a role to look at it with.
+
+To use a backend and sign people in with your identity provider (OpenID Connect):
+
+```json
+{{
+  "apiUrl": "https://api.example.com",
+  "oidc": {{ "issuer": "https://login.example.com", "clientId": "my-app", "rolesClaim": "roles" }}
+}}
+```
+
+- `api/openapi.json` says what the backend must provide. Its `x-required-roles` lists the roles each
+  request needs. **The backend must check them**: this app only hides what a role may not do.
+- Register `https://<this app>/auth/callback` as a redirect address for a public client with PKCE.
+- `rolesClaim` names the ID-token claim that holds the role ids in `access.ts`. Add `audience` or
+  `scope` if your provider needs them to issue an access token for the API.
+- Allow the provider and the API in your `Content-Security-Policy` (`connect-src`, and `frame-src`
+  for the provider), and serve `config.json` without caching.
+- Updates and deletes send the version the person saw (`If-Match`). A 412 answer tells them that
+  someone else changed the record.
+
+"""
 
 
 def _readme(
@@ -420,11 +310,8 @@ def _readme(
         f"Generated by `{GENERATOR}@{GENERATOR_VERSION}` from specification revision "
         f"{spec_revision if spec_revision is not None else '(unsaved)'}, UI IR v1, design system "
         f"`{contract.id}@{contract.version}` ({contract.library.package} {contract.library.version}).\n\n"
-        "This is a **static** application: screens, fields, tables and actions as specified, styled with\n"
-        "Fluent 2 tokens. Forms do not submit and tables show their empty state; data access and\n"
-        "behaviour are generated in later milestones.\n\n"
-        "```bash\nnpm install\nnpm run dev      # http://localhost:5173\nnpm run build\n```\n\n"
-        "| Route | Screen |\n|---|---|\n"
+        + BACKEND_README.format(serve="npm run dev      # http://localhost:5173")
+        + "| Route | Screen |\n|---|---|\n"
         f"{rows}\n"
     )
 
@@ -448,6 +335,7 @@ def _bindings(spec: ApplicationSpec, document: UiDocument) -> DataBindings:
         },
         list_routes=list_routes,
         screen_routes={s.id: s.route for s in document.screens},
+        kinds={(e.id, f.name): value_kind(f.type) for e in spec.entities for f in e.fields},
     )
 
 
@@ -490,7 +378,13 @@ def generate_project(
     theme: BrandTheme | None = None,
 ) -> GeneratedProject:
     document = document or derive_document(spec, spec_revision=spec_revision)
-    issues = validate_document(document, spec)
+    access = derive_access(spec)
+    issues = [
+        *unenforced_sections(spec),
+        *access.issues,
+        *reserved_field_issues(spec),
+        *validate_document(document, spec),
+    ]
     errors = [i for i in issues if i.severity == "error"]
     if errors:
         raise GenerationBlocked(errors)
@@ -503,9 +397,11 @@ def generate_project(
     files["src/App.tsx"] = _app_file(rendered, header, title)
     files["src/theme.ts"] = theme_ts(header, theme)
     bindings = _bindings(spec, document)
-    files["src/data/store.ts"] = header + "\n" + STORE_TS
-    files["src/data/entities.ts"] = entities_ts(spec, header)
-    files["api/openapi.json"] = openapi_json(spec, f"{GENERATOR}@{GENERATOR_VERSION}", spec_revision)
+    needs = {screen.route: screen_needs(screen, access) for screen in document.screens}
+    files["src/access.ts"] = header + access_ts(spec, access, needs)
+    files["tests/access.test.ts"] = header + access_test_ts(spec, access, "../src/access.ts")
+    files["src/data/entities.ts"] = header + "\n" + entities_ts(spec)
+    files["api/openapi.json"] = openapi_json(spec, access, f"{GENERATOR}@{GENERATOR_VERSION}", spec_revision)
     for screen in rendered:
         files[f"src/screens/{pascal(screen.screen_id)}Screen.tsx"] = _screen_file(screen, header, contract, bindings)
     project = GeneratedProject(
@@ -513,7 +409,7 @@ def generate_project(
         spec_revision=spec_revision,
         design_system=design_system_label(contract, theme),
         files=dict(sorted(files.items())),
-        warnings=[*unenforced_sections(spec), *(i for i in issues if i.severity == "warning")],
+        warnings=[i for i in issues if i.severity == "warning"],
     )
     manifest = {
         "generator": project.generator,

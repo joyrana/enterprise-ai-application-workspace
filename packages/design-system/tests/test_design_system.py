@@ -259,7 +259,7 @@ def test_fluent2_rendering_keeps_labels_and_semantics(spec: ApplicationSpec) -> 
     assert amount.children[0].props == {"name": "amount", "type": "number", "required": True, "step": "any"}
     assert approved.component == "Checkbox"
     assert approved.props == {"label": "Approved", "name": "ok"}
-    assert [o.text for o in kind.children[0].children] == ["a", "b"]
+    assert [o.text for o in kind.children[0].children] == ["Select…", "a", "b"]
     assert actions.children[0].props == {"appearance": "primary", "type": "submit"}
     assert form_node.props == {"aria-label": "New adjustment"}
 

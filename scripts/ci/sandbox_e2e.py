@@ -1,6 +1,7 @@
 """CI proof for the isolated build runner (ADR-0015). Needs Docker and the runner image.
 
-1. Generates the example app, zips it like the API does, and builds it in the sandbox.
+1. Generates the example app for React and for Angular, zips them like the API does, and builds
+   them in the sandbox.
 2. Builds a *hostile* project (valid manifest, but its vite.config.ts probes the sandbox) and
    checks that the network is unreachable, the image, the project mount and the root filesystem
    are read-only, no secrets are in the environment, and the build runs as an unprivileged user.
@@ -17,9 +18,12 @@ import json
 import sys
 import zipfile
 from pathlib import Path
+from typing import Any
 
 from appspec import load_spec
 from build_runner import build_archive
+from codegen_angular import generate_project as generate_angular
+from codegen_angular import toolchain as angular_toolchain
 from codegen_react import generate_project, toolchain
 from design_system import get_contract
 
@@ -79,23 +83,29 @@ def main() -> int:
     assert contract is not None
     spec = load_spec(json.loads(EXAMPLE.read_text(encoding="utf-8")))
     files = dict(generate_project(spec, contract, spec_revision=2).files)
-    tools = toolchain()
     failures: list[str] = []
 
-    def build(name: str, project: dict[str, str]) -> dict[str, object]:
+    def build(name: str, project: dict[str, str], tools: dict[str, Any]) -> dict[str, object]:
         archive = write_zip(args.out / f"{name}.zip", project, f"{name}-r2")
         report = build_archive(archive, args.out / name / "dist", tools, image=args.image)
         (args.out / f"{name}.json").write_text(report.to_json() + "\n", encoding="utf-8")
         print(f"::group::{name}: {report.status}\n{report.to_json()}\n::endgroup::")
         return json.loads(report.to_json())
 
-    good = build("example", files)
-    if good["status"] != "succeeded":
-        failures.append(f"example app did not build: {good['reason']}")
-    elif "index.html" not in good["artifacts"]:  # type: ignore[operator]
-        failures.append("example build produced no index.html")
+    material = get_contract("material3")
+    assert material is not None
+    angular_files = dict(generate_angular(spec, material, spec_revision=2).files)
+    for name, project, tools in (
+        ("example", files, toolchain()),
+        ("example-angular", angular_files, angular_toolchain()),
+    ):
+        good = build(name, project, tools)
+        if good["status"] != "succeeded":
+            failures.append(f"{name} did not build: {good['reason']}")
+        elif "index.html" not in good["artifacts"]:  # type: ignore[operator]
+            failures.append(f"{name}: the build produced no index.html")
 
-    hostile = build("hostile", with_manifest({**files, "vite.config.ts": PROBE_CONFIG}))
+    hostile = build("hostile", with_manifest({**files, "vite.config.ts": PROBE_CONFIG}), toolchain())
     probe_lines = [line for line in hostile["log_tail"] if str(line).startswith("@@probe ")]  # type: ignore[union-attr]
     if not probe_lines:
         failures.append("hostile project: the probe did not run (no @@probe line)")
@@ -117,14 +127,16 @@ def main() -> int:
 
     tampered = dict(files)
     tampered["src/main.tsx"] = tampered["src/main.tsx"] + "\nfetch('https://attacker.example/');\n"
-    rejected = build("tampered", tampered)
+    rejected = build("tampered", tampered, toolchain())
     if rejected["status"] != "rejected":
         failures.append(f"tampered archive was not rejected: {rejected['status']}")
 
     for failure in failures:
         print(f"::error title=build runner::{failure}")
     if not failures:
-        print("::notice title=build runner::example built; hostile probes contained; tampered archive rejected")
+        print(
+            "::notice title=build runner::React and Angular built; hostile probes contained; tampered archive rejected"
+        )
     return 1 if failures else 0
 
 

@@ -1,5 +1,6 @@
 """UI intermediate representation, design-system contracts and adapters (ADR-0013)."""
 
+from .access import AccessModel, derive_access, screen_needs
 from .contract import (
     IR_CONSTRUCTS,
     ComponentMapping,
@@ -20,6 +21,7 @@ __all__ = [
     "IR_CONSTRUCTS",
     "IR_VERSION",
     "ORG_PREFIX",
+    "AccessModel",
     "AdapterError",
     "BrandTheme",
     "BrandThemeSet",
@@ -35,6 +37,7 @@ __all__ = [
     "components_used",
     "contract_json_schema",
     "contrast",
+    "derive_access",
     "derive_document",
     "get_contract",
     "has_adapter",
@@ -42,6 +45,7 @@ __all__ = [
     "json_schema",
     "missing_constructs",
     "render_screens",
+    "screen_needs",
     "unenforced_sections",
     "validate_document",
 ]

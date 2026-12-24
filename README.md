@@ -98,12 +98,14 @@ flowchart LR
 - **Code generation** (ADR-0014): each spec revision yields a complete, static
   Vite + React + TypeScript + Fluent 2 project:
   - screens, forms with validation, and navigation actions;
-  - tables bound to typed entity stores, with Edit and a confirmed Delete;
-  - an OpenAPI contract for the backend. Setting `VITE_DATA_API_URL` switches the app from
-    browser storage to that backend.
+  - paged, sortable and searchable tables, with Edit and a confirmed Delete;
+  - the specification's access rules: each role sees only what it may do (ADR-0025);
+  - sign-in with OpenID Connect, exact money, file uploads and protection against lost updates;
+  - an OpenAPI contract for the backend, with the roles each request needs. Until `config.json`
+    names a backend, the app is a preview that keeps records in the browser.
 
-  Every file carries a provenance header, dependencies are pinned exactly, and a SHA-256
-  manifest lists every file. In the Code tab you can browse the files, diff any two
+  Every file carries a provenance header, dependencies come with a lockfile, and a SHA-256
+  manifest lists every file. Each app has its own tests. In the Code tab you can browse the files, diff any two
   revisions and download a zip. CI builds example apps (including one running against a
   contract-following test server), drives create/edit/delete in Chromium and checks every
   route with axe. The workspace never runs generated code.
@@ -116,7 +118,8 @@ flowchart LR
   three-way, marking conflicts. Before saving a spec change, *Preview impact* lists the
   entities, screens and files it would change.
 - **Angular + Material 3** (ADR-0017): projects with `framework: angular` generate standalone,
-  zoneless Angular 22 apps with typed reactive forms and Material components, from the same UI IR.
+  zoneless Angular 22 apps with typed reactive forms and Material components, from the same UI IR
+  and with the same data, access and sign-in code.
 - **Organization policies and brand themes** (ADR-0018, ADR-0019): organization admins define
   typed rules (for example forbidden components or sensitive-field classification); error
   findings block generation. Brand themes, checked for WCAG contrast, restyle generated
@@ -227,16 +230,16 @@ stateDiagram-v2
 ```mermaid
 flowchart LR
   subgraph app["Generated app · Vite + React + Fluent 2"]
-    routes["Router<br/>one route per screen"] --> list["List screens<br/>bound tables · Edit · Delete with dialog"]
-    routes --> form["Form screens<br/>native constraints · Field errors · ?id= edits"]
-    list --> hooks["useEntityList / useRecord"]
-    form --> save["saveRecord / deleteRecord<br/>typed conversion"]
-    hooks --> store{{"Store interface<br/>one per entity"}}
-    save --> store
+    routes["Router<br/>screens the role may open"] --> list["List screens<br/>pages · sort · search · Edit · Delete"]
+    routes --> form["Form screens<br/>constraints · Field errors · ?id= edits"]
+    list --> store{{"Store interface<br/>one per entity"}}
+    form --> store
+    access["access.ts<br/>roles from the specification"] --> routes
+    session["session.ts<br/>config.json · OpenID Connect"] --> access
   end
-  store -- "default" --> local[("localStorage<br/>memory fallback")]
-  store -- "VITE_DATA_API_URL set" --> http["HTTP store"]
-  http -- "GET · POST · PUT · DELETE" --> backend["Your backend<br/>implements api/openapi.json<br/>behind your own auth"]
+  store -- "no backend: preview" --> local[("localStorage<br/>memory fallback")]
+  store -- "apiUrl in config.json" --> http["HTTP store<br/>token · If-Match"]
+  http --> backend["Your backend<br/>implements api/openapi.json<br/>checks x-required-roles"]
 ```
 
 ## Engineering practices
@@ -256,9 +259,9 @@ flowchart LR
 | Supply chain | Locked dependencies, SHA-pinned GitHub Actions, dependency audit, secret scan; secrets never in prompts, code or bundles | ADR-0006 |
 
 Known gaps:
-- container isolation, not gVisor or microVMs; the runner builds React projects only;
-- Angular output lacks edit/delete row actions and an HTTP store;
-- generated apps leave backend authentication to the deploying organisation;
+- builds use container isolation unless you configure gVisor;
+- the backend of a generated app is specified (`api/openapi.json`), not generated;
+- business rules, integrations and conditional access rules are reported, not generated;
 - the injection screen's recall on unseen phrasings is low (33% on the holdout).
 
 The [threat model](docs/security/threat-model.md) tracks these.
@@ -330,7 +333,7 @@ services/api/                FastAPI service, Alembic migrations, tests
 services/build-runner/       Isolated, offline container builds of generated projects (ADR-0015)
 packages/codegen-angular/    Deterministic Angular + Material 3 code generator (ADR-0017)
 packages/org-policy/         Organization policy rules and evaluation (ADR-0018)
-toolchains/angular/          Pinned Angular toolchain that generated Angular projects use
+toolchains/                  Locked React and Angular toolchains of generated projects
 packages/application-spec/   Canonical spec library (no web/DB dependencies)
 packages/model-gateway/      Model providers (HF router, self-hosted, Ollama), validation, budgets
 packages/skill-sdk/          Skill manifests, registry, commands, router, safety, workflows

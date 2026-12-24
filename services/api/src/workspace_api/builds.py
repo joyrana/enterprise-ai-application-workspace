@@ -26,7 +26,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from build_runner import BuildReport, SandboxLimits, build_archive
-from codegen_react import toolchain
+from codegen_angular import toolchain as angular_toolchain
+from codegen_react import toolchain as react_toolchain
 
 from . import code, leases, metrics, service
 from .access import Role
@@ -40,6 +41,9 @@ log = logging.getLogger("workspace_api.builds")
 DEFAULT_LIMITS = SandboxLimits()
 MAX_BUILD_ATTEMPTS = 2
 MAX_ACTIVE_BUILDS_PER_TENANT = 5
+
+#: Generator -> the dependencies the runner image has installed for its projects.
+TOOLCHAINS = {"codegen-react": react_toolchain, "codegen-angular": angular_toolchain}
 
 #: (archive path, output dir, toolchain, image, limits) -> report. Injected in tests.
 Builder = Callable[[Path, Path, dict[str, Any], str, SandboxLimits], BuildReport]
@@ -89,10 +93,8 @@ def request_build(session: Session, principal: Principal, project_id: uuid.UUID,
     )
     if active:
         raise BuildAlreadyActive("Wait for the current build to finish before starting another.")
-    if not generated.generator.startswith("codegen-react@"):
-        raise BuildNotSupported(
-            f"The isolated runner builds React projects so far; {generated.generator} output is built in CI only."
-        )
+    if generated.generator.split("@")[0] not in TOOLCHAINS:
+        raise BuildNotSupported(f"The isolated runner cannot build {generated.generator} projects.")
     leases.lock_tenant(session, "builds", principal.tenant_id)
     tenant_active = session.scalar(
         select(func.count())
@@ -216,7 +218,8 @@ def process_one(
             ):
                 archive = Path(tmp) / filename
                 archive.write_bytes(data)
-                report = builder(archive, Path(tmp) / "dist", toolchain(), image, limits)
+                tools = TOOLCHAINS[generated.generator.split("@")[0]]()
+                report = builder(archive, Path(tmp) / "dist", tools, image, limits)
             result: dict[str, Any] = json_report(report)
             status: str = report.status
         except SQLAlchemyError:

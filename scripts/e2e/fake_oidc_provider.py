@@ -21,9 +21,11 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 
 KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 CODES: dict[str, dict[str, str]] = {}
+#: Roles of whoever signs in next. A test changes them with POST /test/roles?roles=a,b.
+ROLES = ["org-admin"]
 
 
-def handler(issuer: str, redirect_uri: str, audience: str) -> type[BaseHTTPRequestHandler]:
+def handler(issuer: str, redirect_uris: list[str], audience: str) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         def _json(self, status: int, body: Any) -> None:
             data = json.dumps(body).encode()
@@ -58,12 +60,12 @@ def handler(issuer: str, redirect_uri: str, audience: str) -> type[BaseHTTPReque
                 key = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(KEY.public_key()))
                 self._json(200, {"keys": [key | {"kid": "e2e", "use": "sig"}]})
             elif url.path == "/authorize":
-                if query.get("redirect_uri") != redirect_uri or query.get("code_challenge_method") != "S256":
+                if query.get("redirect_uri") not in redirect_uris or query.get("code_challenge_method") != "S256":
                     self._json(400, {"error": "invalid_request"})
                     return
                 code = secrets.token_urlsafe(24)
                 CODES[code] = query
-                self._redirect(f"{redirect_uri}?{urlencode({'code': code, 'state': query['state']})}")
+                self._redirect(f"{query['redirect_uri']}?{urlencode({'code': code, 'state': query['state']})}")
             elif url.path == "/logout":
                 self._redirect(query.get("post_logout_redirect_uri", "/"))
             else:
@@ -76,6 +78,11 @@ def handler(issuer: str, redirect_uri: str, audience: str) -> type[BaseHTTPReque
             self.end_headers()
 
         def do_POST(self) -> None:
+            url = urlparse(self.path)
+            if url.path == "/test/roles":
+                ROLES[:] = parse_qs(url.query)["roles"][0].split(",")
+                self._json(200, {"roles": ROLES})
+                return
             form = {k: v[0] for k, v in parse_qs(self.rfile.read(int(self.headers["Content-Length"])).decode()).items()}
             request = CODES.pop(form.get("code", ""), None)
             digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
@@ -92,8 +99,8 @@ def handler(issuer: str, redirect_uri: str, audience: str) -> type[BaseHTTPReque
             self._json(
                 200,
                 {
-                    "access_token": sign({"aud": audience, "tenant": "e2e", "roles": ["org-admin"]}),
-                    "id_token": sign({"aud": request["client_id"], "nonce": request.get("nonce", "")}),
+                    "access_token": sign({"aud": audience, "tenant": "e2e", "roles": ROLES}),
+                    "id_token": sign({"aud": request["client_id"], "nonce": request.get("nonce", ""), "roles": ROLES}),
                     "token_type": "Bearer",
                     "expires_in": 600,
                 },
@@ -108,11 +115,14 @@ def handler(issuer: str, redirect_uri: str, audience: str) -> type[BaseHTTPReque
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=9200)
-    parser.add_argument("--redirect-uri", default="http://127.0.0.1:4174/auth/callback")
+    parser.add_argument("--redirect-uri", action="append")
     parser.add_argument("--audience", default="workspace-api")
     args = parser.parse_args()
     issuer = f"http://127.0.0.1:{args.port}"
-    ThreadingHTTPServer(("127.0.0.1", args.port), handler(issuer, args.redirect_uri, args.audience)).serve_forever()
+    ThreadingHTTPServer(
+        ("127.0.0.1", args.port),
+        handler(issuer, args.redirect_uri or ["http://127.0.0.1:4174/auth/callback"], args.audience),
+    ).serve_forever()
 
 
 if __name__ == "__main__":
