@@ -108,8 +108,8 @@ def app(database_url: str) -> Iterator[FastAPI]:
     with engine.begin() as conn:
         conn.execute(
             text(
-                "TRUNCATE usage_daily, org_settings, builds, workflow_runs, workflows, audit_events, spec_revisions, projects "
-                "RESTART IDENTITY CASCADE"
+                "TRUNCATE usage_daily, org_settings, builds, workflow_runs, workflows, audit_events, "
+                "spec_revisions, projects RESTART IDENTITY CASCADE"
             )
         )
     engine.dispose()
