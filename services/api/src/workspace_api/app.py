@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -18,6 +17,7 @@ from .ai import ModelRuntime
 from .config import Settings, get_settings
 from .db import Database
 from .errors import install_error_handlers
+from .logs import configure_logging
 from .middleware import RequestContextMiddleware
 from .routes import api, ops
 
@@ -33,7 +33,7 @@ def create_app(
     """Build the app. ``model_runtime`` defaults to the environment; pass None to disable AI explicitly."""
     settings = settings or get_settings()
     runtime = ModelRuntime.from_env() if model_runtime is _FROM_ENV else model_runtime
-    logging.basicConfig(level=settings.log_level, format="%(message)s")
+    configure_logging(settings.log_level)
     db = Database(settings.database_url)
 
     @asynccontextmanager

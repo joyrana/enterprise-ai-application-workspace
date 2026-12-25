@@ -124,11 +124,10 @@ class RequestContextMiddleware:
     def _log(scope: Scope, status: int, start: float, request_id: str) -> None:
         # Never log bodies, query strings or headers: they may contain spec content or identity data.
         fields: dict[str, Any] = {
-            "event": "http.request",
             "request_id": request_id,
             "method": scope.get("method"),
             "path": scope.get("path"),
             "status": status,
             "duration_ms": round((time.perf_counter() - start) * 1000, 2),
         }
-        log.info(json.dumps(fields))
+        log.info("http.request", extra=fields)

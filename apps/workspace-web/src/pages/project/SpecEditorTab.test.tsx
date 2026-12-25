@@ -138,4 +138,16 @@ describe("SpecEditorTab", () => {
     );
     expect(calls.filter((c) => c.method === "PUT")).toHaveLength(0);
   });
+
+  it("keeps unsaved edits when switching tabs", async () => {
+    mockFetch([{ method: "GET", path: SPEC, body: specRevision(), headers: { ETag: '"r1"' } }]);
+    await openEditor();
+    const edited = renamed("Unsaved name");
+    setEditor(edited);
+    await userEvent.click(screen.getByRole("tab", { name: "Overview" }));
+    await userEvent.click(screen.getByRole("tab", { name: "Specification" }));
+    expect(editor().value).toBe(edited);
+    await userEvent.click(screen.getByRole("button", { name: "Discard changes" }));
+    expect(editor().value).not.toBe(edited);
+  });
 });

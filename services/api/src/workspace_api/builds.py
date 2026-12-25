@@ -184,6 +184,7 @@ def process_one(
             number, generated = code.project_at(session, principal, build.project_id, build.spec_revision)
             project = service.find_project(session, principal, build.project_id)
             filename, data = code.archive_bytes(project.name, number, generated)
+            session.commit()  # release the connection: the build can run for minutes
             with tempfile.TemporaryDirectory(prefix="workspace-build-") as tmp:
                 archive = Path(tmp) / filename
                 archive.write_bytes(data)

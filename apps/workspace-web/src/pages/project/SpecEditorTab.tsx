@@ -30,12 +30,23 @@ const useStyles = makeStyles({
   list: { margin: `${tokens.spacingVerticalXS} 0 0`, paddingLeft: tokens.spacingHorizontalL },
 });
 
+/** Unsaved editor contents, and the revision they were based on. */
+export interface SpecDraft {
+  text: string;
+  changeSummary: string;
+  baseRevision: number;
+  etag: string;
+}
+
 interface Props {
   projectId: string;
   revision: SpecRevision;
   etag: string;
   onSaved: (next: { revision: SpecRevision; etag: string }) => void;
   onReload: () => void;
+  /** Kept by the page, so switching tabs does not lose edits. */
+  draft: SpecDraft | null;
+  onDraftChange: (draft: SpecDraft | null) => void;
 }
 
 type Feedback =
@@ -59,11 +70,18 @@ function parse(text: string): { ok: true; value: unknown } | { ok: false; messag
  * backend with optimistic concurrency. Structured, section-by-section editors
  * replace this in Milestone 2; the save contract stays the same.
  */
-export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload }: Props) {
+export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, draft, onDraftChange }: Props) {
   const styles = useStyles();
   const original = JSON.stringify(revision.spec, null, 2);
-  const [text, setText] = useState(original);
-  const [changeSummary, setChangeSummary] = useState("");
+  const text = draft?.text ?? original;
+  const changeSummary = draft?.changeSummary ?? "";
+  // A draft is always saved against the revision it was written on, so newer work is never overwritten.
+  const base = draft ?? { baseRevision: revision.revision, etag };
+  const outdated = base.baseRevision !== revision.revision;
+  const update = (change: Partial<Pick<SpecDraft, "text" | "changeSummary">>) => {
+    const next = { text, changeSummary, baseRevision: base.baseRevision, etag: base.etag, ...change };
+    onDraftChange(next.text === original && next.changeSummary === "" ? null : next);
+  };
   const [busy, setBusy] = useState<"validate" | "impact" | "save" | null>(null);
   const [feedback, setFeedback] = useState<Feedback | null>(null);
   const dirty = text !== original;
@@ -103,8 +121,9 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload }: 
       const result = await api.saveSpec(
         projectId,
         { spec: parsed.value as SpecUpdate["spec"], change_summary: changeSummary.trim() || null },
-        etag,
+        base.etag,
       );
+      onDraftChange(null);
       if (result.created) {
         onSaved({ revision: result.revision, etag: result.etag });
       } else {
@@ -124,21 +143,29 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload }: 
   return (
     <div className={styles.root}>
       <Body1>
-        Editing revision r{revision.revision}. The backend validates structure and references on every save and records
+        Editing revision r{base.baseRevision}. The backend validates structure and references on every save and records
         a new immutable revision.
       </Body1>
+      {outdated && (
+        <MessageBar intent="warning" layout="multiline">
+          <MessageBarBody>
+            Your unsaved edits are based on r{base.baseRevision}, but the current revision is r{revision.revision}. Copy
+            the edits you need, then discard changes to continue from the current revision.
+          </MessageBarBody>
+        </MessageBar>
+      )}
       <Field label="Specification (JSON)">
         <Textarea
           className={styles.editor}
           textarea={{ className: styles.editor, spellCheck: false }}
           value={text}
           resize="vertical"
-          onChange={(_, data) => setText(data.value)}
+          onChange={(_, data) => update({ text: data.value })}
         />
       </Field>
       <div className={styles.actions}>
         <Field label="Change summary" className={styles.summary} hint="Shown in the revision history. Optional.">
-          <Input value={changeSummary} maxLength={500} onChange={(_, data) => setChangeSummary(data.value)} />
+          <Input value={changeSummary} maxLength={500} onChange={(_, data) => update({ changeSummary: data.value })} />
         </Field>
         <Button onClick={validate} disabled={busy !== null}>
           {busy === "validate" ? "Validating…" : "Validate"}
@@ -149,7 +176,7 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload }: 
         <Button appearance="primary" onClick={save} disabled={busy !== null || !dirty}>
           {busy === "save" ? "Saving…" : "Save revision"}
         </Button>
-        <Button appearance="subtle" onClick={() => setText(original)} disabled={busy !== null || !dirty}>
+        <Button appearance="subtle" onClick={() => onDraftChange(null)} disabled={busy !== null || draft === null}>
           Discard changes
         </Button>
       </div>

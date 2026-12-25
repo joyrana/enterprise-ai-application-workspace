@@ -26,7 +26,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from appspec import ApplicationSpec, Provenance, Source
-from model_gateway import Budget, ModelError, check_data_policy
+from model_gateway import Budget, ModelError, Usage, check_data_policy
 from skill_sdk import (
     Decision,
     Outcome,
@@ -378,12 +378,15 @@ def create_run(
 
 
 def _failed_model_info(runtime: ModelRuntime, prompt_version: str | None, exc: ModelError) -> dict[str, Any]:
+    """What a failed run still spent: its calls were made and billed even though it has no result."""
+    usage = sum((c.usage for c in exc.calls), Usage())
     return {
         "model_id": runtime.model_id,
         "profile": runtime.profile,
         "prompt_version": prompt_version,
-        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        "usage": usage.model_dump() | {"total_tokens": usage.total_tokens},
         "repaired": False,
+        "estimated_cost_usd": runtime.prices.cost(usage) if runtime.prices else None,
         "calls": [c.model_dump() for c in exc.calls],
     }
 
@@ -417,17 +420,23 @@ def _execute_one(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registr
         project = service.find_project(session, principal, run.project_id)
         spec = service.spec_at(session, project, run.base_revision)
         message = _message(run)
+        # Everything the skill needs is loaded. End the transaction so the pooled connection is
+        # free while the model works: a call can take minutes, and the pool is small.
+        session.commit()
 
         status = "failed"
         result: dict[str, Any] | None = None
         model: dict[str, Any] | None = None
         error: dict[str, Any] | None = None
         prompt_version: str | None = None
+        closing: list[object] = []
         try:
             check_data_policy(
                 runtime.capabilities, _classification(spec), allow_remote=runtime.allow_remote_for_confidential
             )
             provider = runtime.provider()
+            # The run's own HTTP connections are released when it ends, however it ends.
+            closing.append(provider)
             decision = SkillRouter(registry).route(
                 message,
                 spec,
@@ -483,6 +492,11 @@ def _execute_one(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registr
         except Exception:
             log.exception("ai run crashed", extra={"run_id": str(run_id)})
             error = {"kind": "internal", "message": "The run failed unexpectedly. Quote the run id when reporting it."}
+        finally:
+            for item in closing:
+                close = getattr(item, "close", None)
+                if callable(close):
+                    close()
 
         run.status = status
         run.result = result

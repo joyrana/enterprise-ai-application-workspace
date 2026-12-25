@@ -13,6 +13,7 @@ from .derive import derive_document, humanize
 from .ir import IR_VERSION, Screen, UiDocument, json_schema
 from .resolve import AdapterError, RenderedScreen, RenderNode, components_used, has_adapter, render_screens
 from .theme import ORG_PREFIX, BrandTheme, BrandThemeSet, brand_ramp, contrast
+from .unenforced import unenforced_sections
 from .validate import UiIssue, validate_document
 
 __all__ = [
@@ -41,5 +42,6 @@ __all__ = [
     "json_schema",
     "missing_constructs",
     "render_screens",
+    "unenforced_sections",
     "validate_document",
 ]

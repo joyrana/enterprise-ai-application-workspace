@@ -1,5 +1,26 @@
 # Implementation status
 
+## Production readiness
+
+The work that turns the milestones below into a deployable product is delivered as stacked pull
+requests. Each one states what it guarantees and which test shows it.
+
+### Phase 1: Safe runtime
+
+- **Model calls hold no database connection.** Five concurrent runs used to exhaust the pool of
+  ten and block every tenant. `test_slow_model_calls_hold_no_database_connections` holds 20 model
+  calls open and checks that no connection is in use.
+- **Bad input is a client error.** NUL characters, out-of-range revisions and out-of-range cursors
+  get a 4xx response.
+- **Logs are structured JSON** and keep `run_id`, error kind and detail.
+- **Failed runs report the tokens they used**, not zero.
+- **Rules a generated app does not implement are reported.** Every authorization rule, business
+  rule and integration becomes a generation warning.
+- **Unsaved specification edits survive tab changes**, and the browser asks before leaving.
+- `react-router-dom` 7.18.8, `vite` 6.4.6 and `opentelemetry-api` 1.46.2 fix published advisories.
+  Remaining npm advisories are in development tools only (`vitest`, `jsdom`, Angular's CLI) and
+  need major upgrades.
+
 Last updated: 2026-10-10 · Milestones 4 (runner) to 8 (PRs #15–#23, stacked)
 
 ## Milestones 4 to 8, as shipped in PRs #15–#23 (stacked; merge in order)
