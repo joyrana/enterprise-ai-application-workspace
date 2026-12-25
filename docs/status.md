@@ -5,6 +5,18 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 3: Identity and access (ADR-0021)
+
+- Sign-in with any OpenID Connect provider. The API verifies tokens; the web app uses
+  authorization code + PKCE and keeps tokens in memory.
+- `APP_ENV` and `AUTH_MODE` must be set explicitly, and forged identity headers are ignored in
+  OIDC mode.
+- Project roles (viewer, editor, approver, admin) on every project route, with a Members tab.
+- Only approvers can confirm, the server records who did, and organizations can require a second
+  approver.
+- Evidence: `test_access.py` (every project route × every role), `test_oidc.py`, and a browser
+  test of the whole sign-in flow in `e2e/oidc`.
+
 ### Phase 2: Durable execution (ADR-0020)
 
 - AI runs execute in a separate worker that holds each run with a renewable lease.

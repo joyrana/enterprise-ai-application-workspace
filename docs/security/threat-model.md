@@ -24,7 +24,8 @@ execution) adds the next major trust boundary.
 
 | Threat | Mitigation in place | Residual risk |
 |---|---|---|
-| Spoofed identity | Dev auth validates header format; refused when `APP_ENV=production` | **High if deployed** before a real IdP: anyone can claim any tenant. Do not expose this build to untrusted networks. |
+| Spoofed identity | OIDC access tokens verified by signature, issuer, audience and expiry (ADR-0021); identity headers ignored in OIDC mode; dev mode refused in production; no default for `APP_ENV` or `AUTH_MODE` | A removed user keeps access until their token expires: use short-lived tokens |
+| Acting beyond one's role | Project roles checked in the service layer after the tenant check; a test covers every project route and role; confirming needs an approver and can need a second person | The organization admin role is all-powerful within its tenant |
 | Cross-tenant access | Every query filters by tenant; foreign projects return 404; tests cover read and write paths | Missing filter in future code; consider PostgreSQL row-level security |
 | Tampering with history | Append-only revisions; DB trigger rejects `UPDATE`; audit events per change | A DB superuser can still alter data; off-site backups and log shipping later |
 | Lost updates / races | `If-Match` + row lock; concurrency test | — |
@@ -48,7 +49,7 @@ execution) adds the next major trust boundary.
 | Code injection through spec text | Generated code is printed from an allowlisted render tree; every spec value is an ASCII-escaped JSON string literal; identifiers come only from validated ids; hostile-text tests (ADR-0014) | A future generator feature that emits user text outside literals must keep the same rule (enforced by the allowlist and tests) |
 | Untrusted code execution | The API generates text only and never installs, builds or runs generated code. On-demand builds run in `services/build-runner` (ADR-0015): archive verification, then a container with no network, no credentials, read-only root and project mount, tmpfs work dirs, no writable host mount, uid 1000 with no capabilities, resource limits and a host-enforced deadline; CI probes the sandbox with a hostile project on every PR | Container isolation shares the host kernel; production multi-tenant use needs gVisor or microVMs and a dedicated host; base image pinned by tag, not digest |
 | Generated apps' data access | Generated apps send no credentials and choose a backend only at build time (`VITE_DATA_API_URL`); destructive actions need a confirmation dialog; server errors are shown, not swallowed; the HTTP store only calls the paths in the generated `api/openapi.json` | Authentication and authorisation for a real backend are the deploying organisation's (gateway or reverse proxy); the generator does not yet emit auth wiring |
-| Unsafe or non-compliant apps generated against organization rules | Typed organization policies (ADR-0018) evaluated deterministically; error findings block generation, builds and upgrades; only `org-admin` changes policies, with If-Match and audit | Development auth takes roles from a header; production needs an identity provider mapping groups to roles |
+| Unsafe or non-compliant apps generated against organization rules | Typed organization policies (ADR-0018) evaluated deterministically; error findings block generation, builds and upgrades; only `org-admin` changes policies, with If-Match and audit | The rules check the specification, not the app's behaviour |
 
 ## Not claimed
 

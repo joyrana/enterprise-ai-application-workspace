@@ -25,6 +25,7 @@ from build_runner import ProjectRejected, read_archive
 from codegen_react import MANIFEST, merge_projects, package_name
 
 from . import code, service
+from .access import Role
 from .auth import Principal
 from .errors import AppError, FieldError
 from .schemas import UpgradeFile, UpgradeResult
@@ -54,7 +55,7 @@ def _manifest(contents: dict[str, bytes]) -> dict[str, Any]:
 def run(
     session: Session, principal: Principal, project_id: uuid.UUID, data: bytes, to_revision: int | None
 ) -> UpgradeResult:
-    project = service.find_project(session, principal, project_id)
+    project = service.find_project(session, principal, project_id, need=Role.EDITOR)
     try:
         _, contents = read_archive(data)
     except ProjectRejected as exc:

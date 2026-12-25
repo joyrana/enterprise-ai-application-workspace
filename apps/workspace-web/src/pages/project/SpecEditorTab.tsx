@@ -20,6 +20,7 @@ import {
   type SpecUpdate,
   type ValidationResult,
 } from "../../api/client";
+import { usePermissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
 
 const useStyles = makeStyles({
@@ -72,6 +73,7 @@ function parse(text: string): { ok: true; value: unknown } | { ok: false; messag
  */
 export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, draft, onDraftChange }: Props) {
   const styles = useStyles();
+  const { canEdit } = usePermissions();
   const original = JSON.stringify(revision.spec, null, 2);
   const text = draft?.text ?? original;
   const changeSummary = draft?.changeSummary ?? "";
@@ -143,8 +145,9 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, dr
   return (
     <div className={styles.root}>
       <Body1>
-        Editing revision r{base.baseRevision}. The backend validates structure and references on every save and records
-        a new immutable revision.
+        {canEdit
+          ? `Editing revision r${base.baseRevision}. The backend validates structure and references on every save and records a new immutable revision.`
+          : `Revision r${revision.revision}. Your role in this project is viewer, so you cannot change it.`}
       </Body1>
       {outdated && (
         <MessageBar intent="warning" layout="multiline">
@@ -157,29 +160,35 @@ export function SpecEditorTab({ projectId, revision, etag, onSaved, onReload, dr
       <Field label="Specification (JSON)">
         <Textarea
           className={styles.editor}
-          textarea={{ className: styles.editor, spellCheck: false }}
+          textarea={{ className: styles.editor, spellCheck: false, readOnly: !canEdit }}
           value={text}
           resize="vertical"
           onChange={(_, data) => update({ text: data.value })}
         />
       </Field>
-      <div className={styles.actions}>
-        <Field label="Change summary" className={styles.summary} hint="Shown in the revision history. Optional.">
-          <Input value={changeSummary} maxLength={500} onChange={(_, data) => update({ changeSummary: data.value })} />
-        </Field>
-        <Button onClick={validate} disabled={busy !== null}>
-          {busy === "validate" ? "Validating…" : "Validate"}
-        </Button>
-        <Button onClick={previewImpact} disabled={busy !== null || !dirty}>
-          {busy === "impact" ? "Comparing…" : "Preview impact"}
-        </Button>
-        <Button appearance="primary" onClick={save} disabled={busy !== null || !dirty}>
-          {busy === "save" ? "Saving…" : "Save revision"}
-        </Button>
-        <Button appearance="subtle" onClick={() => onDraftChange(null)} disabled={busy !== null || draft === null}>
-          Discard changes
-        </Button>
-      </div>
+      {canEdit && (
+        <div className={styles.actions}>
+          <Field label="Change summary" className={styles.summary} hint="Shown in the revision history. Optional.">
+            <Input
+              value={changeSummary}
+              maxLength={500}
+              onChange={(_, data) => update({ changeSummary: data.value })}
+            />
+          </Field>
+          <Button onClick={validate} disabled={busy !== null}>
+            {busy === "validate" ? "Validating…" : "Validate"}
+          </Button>
+          <Button onClick={previewImpact} disabled={busy !== null || !dirty}>
+            {busy === "impact" ? "Comparing…" : "Preview impact"}
+          </Button>
+          <Button appearance="primary" onClick={save} disabled={busy !== null || !dirty}>
+            {busy === "save" ? "Saving…" : "Save revision"}
+          </Button>
+          <Button appearance="subtle" onClick={() => onDraftChange(null)} disabled={busy !== null || draft === null}>
+            Discard changes
+          </Button>
+        </div>
+      )}
 
       {feedback?.kind === "parse" && (
         <MessageBar intent="error" role="alert">

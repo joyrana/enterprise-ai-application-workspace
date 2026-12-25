@@ -22,6 +22,7 @@
 | [0018](0018-organization-policies.md) | Organization policies as typed, deterministic rules | Accepted |
 | [0019](0019-organization-brand-themes.md) | Organization brand themes on built-in design systems | Accepted |
 | [0020](0020-leased-workers.md) | Leased workers on PostgreSQL for AI runs and builds | Accepted |
+| [0021](0021-identity-and-project-access.md) | OpenID Connect sign-in and project roles | Accepted |
 
 Template: context → decision → consequences. Superseding an ADR means adding a new one and
 marking the old one "Superseded by ADR-NNNN", never rewriting history.

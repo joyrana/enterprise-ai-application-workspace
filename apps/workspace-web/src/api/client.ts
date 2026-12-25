@@ -6,6 +6,7 @@
  * The backend stays authoritative for validation, permissions and revisions —
  * this module only transports requests and surfaces RFC 9457 problems.
  */
+import { authHeaders } from "../auth/session";
 import type { paths } from "./schema";
 
 type Json<T> = T extends { content: { "application/json": infer R } } ? R : never;
@@ -53,6 +54,9 @@ export type OrgPolicy = Json<paths["/api/v1/org/policies"]["get"]["responses"][2
 export type OrgPolicyUpdate = Json<NonNullable<paths["/api/v1/org/policies"]["put"]["requestBody"]>>;
 export type OrgThemes = Json<paths["/api/v1/org/design-systems"]["get"]["responses"][200]>;
 export type PolicyReport = Json<paths["/api/v1/projects/{project_id}/policy"]["get"]["responses"][200]>;
+export type ProjectRole = Project["my_role"];
+export type MemberList = Json<paths["/api/v1/projects/{project_id}/members"]["get"]["responses"][200]>;
+export type OrgAccess = Json<paths["/api/v1/org/access"]["get"]["responses"][200]>;
 export type UpgradeResult = Json<paths["/api/v1/projects/{project_id}/code/upgrade"]["post"]["responses"][200]>;
 
 export interface ProblemDetails {
@@ -81,18 +85,10 @@ export class ApiError extends Error {
   }
 }
 
-/** Development identity. Replaced by a real identity provider before production use. */
-export const devIdentity = {
-  tenant: import.meta.env.VITE_DEV_TENANT ?? "demo",
-  user: import.meta.env.VITE_DEV_USER ?? "demo-user",
-  /** Development only: the demo user administers its organization (set VITE_DEV_ROLES="" to drop it). */
-  roles: import.meta.env.VITE_DEV_ROLES ?? "org-admin",
-};
-
-const BASE = import.meta.env.VITE_API_BASE_URL ?? "";
+export const BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
 interface RequestOptions {
-  method?: "GET" | "POST" | "PUT";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   body?: unknown;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -113,9 +109,7 @@ function isProblem(value: unknown): value is ProblemDetails {
 async function request<T>(path: string, options: RequestOptions = {}): Promise<ApiResponse<T>> {
   const headers: Record<string, string> = {
     Accept: "application/json, application/problem+json",
-    "X-Dev-Tenant": devIdentity.tenant,
-    "X-Dev-User": devIdentity.user,
-    ...(devIdentity.roles ? { "X-Dev-Roles": devIdentity.roles } : {}),
+    ...(await authHeaders()),
     ...options.headers,
   };
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
@@ -247,6 +241,38 @@ export const api = {
     ).data;
   },
 
+  async getOrgAccess(signal?: AbortSignal): Promise<OrgAccess> {
+    return (await request<OrgAccess>("/api/v1/org/access", { signal })).data;
+  },
+
+  async saveOrgAccess(access: unknown, version: number): Promise<OrgAccess> {
+    return (
+      await request<OrgAccess>("/api/v1/org/access", {
+        method: "PUT",
+        body: { access },
+        headers: { "If-Match": `"v${version}"` },
+      })
+    ).data;
+  },
+
+  async listMembers(projectId: string, signal?: AbortSignal): Promise<MemberList> {
+    return (await request<MemberList>(`/api/v1/projects/${enc(projectId)}/members`, { signal })).data;
+  },
+
+  async setMember(projectId: string, userId: string, role: ProjectRole): Promise<MemberList> {
+    return (
+      await request<MemberList>(`/api/v1/projects/${enc(projectId)}/members/${enc(userId)}`, {
+        method: "PUT",
+        body: { role },
+      })
+    ).data;
+  },
+
+  async removeMember(projectId: string, userId: string): Promise<MemberList> {
+    await request<unknown>(`/api/v1/projects/${enc(projectId)}/members/${enc(userId)}`, { method: "DELETE" });
+    return this.listMembers(projectId);
+  },
+
   async getPolicyReport(projectId: string, signal?: AbortSignal): Promise<PolicyReport> {
     return (await request<PolicyReport>(`/api/v1/projects/${enc(projectId)}/policy`, { signal })).data;
   },
@@ -372,10 +398,10 @@ export const api = {
       .data;
   },
 
-  /** The zip needs the dev identity headers, so it is fetched rather than linked. */
+  /** The zip needs the identity headers, so it is fetched rather than linked. */
   async downloadCode(projectId: string, revision: number): Promise<{ blob: Blob; filename: string }> {
     const response = await fetch(`${BASE}/api/v1/projects/${enc(projectId)}/code.zip${query({ revision })}`, {
-      headers: { "X-Dev-Tenant": devIdentity.tenant, "X-Dev-User": devIdentity.user },
+      headers: await authHeaders(),
     });
     if (!response.ok) {
       const payload: unknown = await response.json().catch(() => undefined);

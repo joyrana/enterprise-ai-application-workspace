@@ -31,6 +31,7 @@ jobs:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
       REQUIRE_DB: "1" # database tests fail instead of skipping when Postgres is missing
       APP_ENV: test
+      AUTH_MODE: dev
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,6 +127,7 @@ jobs:
     env:
       DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
       APP_ENV: test
+      AUTH_MODE: dev
       # A scripted OpenAI-compatible server stands in for the model: the real HTTP provider path
       # is exercised, with deterministic answers. Model quality is measured separately (real-model-eval.yml).
       MODEL_PROFILE: self-hosted
@@ -175,6 +177,11 @@ jobs:
         env:
           SUMMARY_PATTERN: "[0-9]+ (passed|failed)"
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "playwright" npm run e2e
+      - name: Sign-in tests (OpenID Connect with a stand-in provider)
+        working-directory: apps/workspace-web
+        env:
+          SUMMARY_PATTERN: "[0-9]+ (passed|failed)"
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "playwright oidc" npm run e2e:oidc
       - name: API log and recent runs on failure
         if: failure()
         run: |

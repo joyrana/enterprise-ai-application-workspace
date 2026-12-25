@@ -8,6 +8,7 @@ export const project: Project = {
   created_by: "demo-user",
   created_at: "2026-10-04T10:00:00Z",
   updated_at: "2026-10-04T10:00:00Z",
+  my_role: "admin",
 };
 
 const unknownFact = {
@@ -28,6 +29,7 @@ export function specRevision(revision = 1): SpecRevision {
     created_by: "demo-user",
     created_at: "2026-10-04T10:00:00Z",
     issues: [],
+    my_role: "admin",
     summary: {
       facts: [{ path: "/objective", label: "Business objective", status: "unknown" }],
       collections: [{ name: "personas", label: "Personas", proposed: 0, confirmed: 0 }],

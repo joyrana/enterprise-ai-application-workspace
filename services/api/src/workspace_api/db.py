@@ -65,6 +65,26 @@ class Project(Base):
     )
 
 
+class ProjectMember(Base):
+    """A person's role in one project (ADR-0021). See ``access.py`` for what each role allows."""
+
+    __tablename__ = "project_members"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False)
+    added_by: Mapped[str] = mapped_column(String(128), nullable=False)
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        CheckConstraint("role IN ('viewer', 'editor', 'approver', 'admin')", name="ck_project_members_role"),
+        Index("ix_project_members_tenant_user", "tenant_id", "user_id"),
+    )
+
+
 class SpecRevision(Base):
     __tablename__ = "spec_revisions"
 
@@ -241,6 +261,11 @@ class OrgSettings(Base):
     #: Organization brand themes (design_system.BrandTheme items), versioned separately.
     themes: Mapped[list[Any]] = mapped_column(JSONB, nullable=False, default=list, server_default=text("'[]'::jsonb"))
     themes_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    #: access.AccessSettings, versioned separately (ADR-0021).
+    access: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, nullable=False, default=dict, server_default=text("'{}'::jsonb")
+    )
+    access_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
     updated_by: Mapped[str] = mapped_column(String(128), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 

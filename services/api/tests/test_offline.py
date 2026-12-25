@@ -39,11 +39,20 @@ def test_from_env_requires_database_url() -> None:
 
 def test_from_env_rejects_unknown_auth_mode() -> None:
     with pytest.raises(ConfigError, match="invalid configuration"):
-        Settings.from_env({"DATABASE_URL": URL, "AUTH_MODE": "none"})
+        Settings.from_env({"DATABASE_URL": URL, "APP_ENV": "test", "AUTH_MODE": "none"})
+
+
+@pytest.mark.parametrize("missing", ["APP_ENV", "AUTH_MODE"])
+def test_protection_never_depends_on_a_default(missing: str) -> None:
+    env = {"DATABASE_URL": URL, "APP_ENV": "development", "AUTH_MODE": "dev"}
+    del env[missing]
+    with pytest.raises(ConfigError, match=f"{missing} is required"):
+        Settings.from_env(env)
 
 
 def test_from_env_parses_cors_list() -> None:
-    settings = Settings.from_env({"DATABASE_URL": URL, "CORS_ORIGINS": "http://localhost:5173, http://127.0.0.1:5173"})
+    env = {"DATABASE_URL": URL, "APP_ENV": "test", "AUTH_MODE": "dev"}
+    settings = Settings.from_env(env | {"CORS_ORIGINS": "http://localhost:5173, http://127.0.0.1:5173"})
     assert settings.cors_origins == ("http://localhost:5173", "http://127.0.0.1:5173")
 
 

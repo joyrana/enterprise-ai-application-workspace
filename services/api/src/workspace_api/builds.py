@@ -29,6 +29,7 @@ from build_runner import BuildReport, SandboxLimits, build_archive
 from codegen_react import toolchain
 
 from . import code, leases, service
+from .access import Role
 from .auth import Principal
 from .db import BUILD_ACTIVE, Build, Database
 from .errors import BuildAlreadyActive, BuildNotSupported, NotFound, TooManyBuilds
@@ -79,7 +80,7 @@ def _out(build: Build) -> BuildOut:
 
 def request_build(session: Session, principal: Principal, project_id: uuid.UUID, revision: int | None) -> BuildOut:
     """Queue a build. Refused while generation is blocked or another build of the project is active."""
-    project = service.find_project(session, principal, project_id, lock=True)
+    project = service.find_project(session, principal, project_id, need=Role.EDITOR, lock=True)
     number, generated = code.project_at(session, principal, project_id, revision)
     active = session.scalar(
         select(func.count())
@@ -200,7 +201,7 @@ def process_one(
             return None
         build = session.get(Build, claim.id)
         assert build is not None
-        principal = Principal(tenant_id=build.tenant_id, user_id=build.requested_by)
+        principal = Principal(tenant_id=build.tenant_id, user_id=build.requested_by, system=True)
         try:
             number, generated = code.project_at(session, principal, build.project_id, build.spec_revision)
             project = service.find_project(session, principal, build.project_id)

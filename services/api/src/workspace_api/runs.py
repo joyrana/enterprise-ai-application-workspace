@@ -43,7 +43,8 @@ from skill_sdk import (
     unmet_preconditions,
 )
 
-from . import leases, service, workflows
+from . import access, leases, service, workflows
+from .access import Role, SecondApproverRequired
 from .ai import ModelRuntime
 from .auth import Principal
 from .config import RunExecution
@@ -221,7 +222,7 @@ def fail_abandoned(session: Session, registry: SkillRegistry, *conditions: Colum
         run.finished_at = datetime.now(UTC)
         run.lease_token = run.lease_expires_at = None
         run.error = {"kind": "interrupted", "message": "The run did not finish. Start a new run to try again."}
-        principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by)
+        principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by, system=True)
         service.audit(session, principal, run.project_id, "ai.run.failed", run_id=str(run.id), error_kind="interrupted")
         session.flush()
         if run.workflow_id:
@@ -345,7 +346,7 @@ def create_run(
 ) -> tuple[RunOut, bool]:
     """Create a queued run. Returns (run, created). The caller schedules execution when created."""
     fail_abandoned(session, registry, WorkflowRun.tenant_id == principal.tenant_id)
-    project = service.find_project(session, principal, project_id)
+    project = service.find_project(session, principal, project_id, need=Role.EDITOR)
     fingerprint = None
     if idempotency_key is not None:
         if not IDEMPOTENCY_KEY.fullmatch(idempotency_key):
@@ -466,7 +467,7 @@ def execute_claimed(
         run = session.get(WorkflowRun, claim.id)
         assert run is not None
         run_id = run.id
-        principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by)
+        principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by, system=True)
         project = service.find_project(session, principal, run.project_id)
         spec = service.spec_at(session, project, run.base_revision)
         message = _message(run)
@@ -638,6 +639,13 @@ def apply_run(
             decisions[item.proposal_id] = item.decision
     if errors:
         raise SpecInvalid("Some decisions do not match this run's proposals.", errors=errors)
+    if Decision.CONFIRM in decisions.values():
+        access.require(access.role_in(session, principal, project_id), Role.APPROVER, project_id)
+        second = access.settings_for(session, principal.tenant_id)[1].require_second_approver
+        if second and run.created_by == principal.user_id:
+            raise SecondApproverRequired(
+                "You requested these proposals. Accept them, and have another approver confirm them."
+            )
 
     model = run.model or {}
     provenance = Provenance(

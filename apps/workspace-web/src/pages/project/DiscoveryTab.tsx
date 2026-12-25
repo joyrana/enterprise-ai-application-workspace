@@ -32,6 +32,7 @@ import {
   type SpecRevision,
   type Workflow,
 } from "../../api/client";
+import { usePermissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
 import { formatDateTime } from "../../format";
 import { WorkflowProgress } from "./WorkflowProgress";
@@ -180,6 +181,7 @@ function isWorkflowOpen(workflow: Workflow | null): boolean {
 
 export function DiscoveryTab({ projectId, etag, onApplied, pollMs = 1500, scanDelayMs = 400 }: Props) {
   const styles = useStyles();
+  const { canEdit } = usePermissions();
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [loadError, setLoadError] = useState<unknown>(null);
@@ -376,10 +378,11 @@ export function DiscoveryTab({ projectId, etag, onApplied, pollMs = 1500, scanDe
         label="Run as a pipeline: discovery, then acceptance criteria, then a conflict check, pausing for your review after each step"
       />
       <div className={styles.row}>
-        <Button appearance="primary" onClick={start} disabled={busy || !trimmed || tooLong}>
+        <Button appearance="primary" onClick={start} disabled={busy || !trimmed || tooLong || !canEdit}>
           {starting ? "Starting…" : "Run"}
         </Button>
       </div>
+      {!canEdit && <Caption1>Your role in this project is viewer, so you cannot start AI runs.</Caption1>}
       {startError !== null && <ProblemMessage error={startError} />}
 
       {showWorkflow && workflow && (
@@ -427,6 +430,7 @@ interface RunViewProps {
 
 function RunView({ projectId, run, skills, etag, onApplied, onRetry, onReload }: RunViewProps) {
   const styles = useStyles();
+  const { canEdit } = usePermissions();
   const views = useMemo(() => run.proposals.map(viewProposal), [run.proposals]);
   // Only explicit choices are stored; every proposal without one is "accept". One function
   // serves both the radio buttons and the apply request, so what is shown is what is sent.
@@ -612,7 +616,7 @@ function RunView({ projectId, run, skills, etag, onApplied, onRetry, onReload }:
         applyError !== null && <ProblemMessage error={applyError} />
       )}
       <div className={styles.row}>
-        <Button appearance="primary" onClick={apply} disabled={applying}>
+        <Button appearance="primary" onClick={apply} disabled={applying || !canEdit}>
           {applying ? "Applying…" : "Apply decisions"}
         </Button>
       </div>
@@ -632,6 +636,7 @@ function ProposalRow({
   onChange: (value: DecisionValue) => void;
 }) {
   const styles = useStyles();
+  const { canConfirm } = usePermissions();
   return (
     <div className={mergeClasses(styles.proposal, flaggedPhrase !== undefined && styles.flagged)}>
       <div>
@@ -660,7 +665,7 @@ function ProposalRow({
         onChange={(_, data) => onChange(data.value as DecisionValue)}
       >
         <Radio value="accept" label="Accept" />
-        <Radio value="confirm" label="Confirm" />
+        <Radio value="confirm" label="Confirm" disabled={!canConfirm} />
         <Radio value="reject" label="Reject" />
       </RadioGroup>
     </div>

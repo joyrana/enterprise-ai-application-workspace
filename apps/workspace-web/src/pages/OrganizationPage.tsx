@@ -38,6 +38,8 @@ const THEME_EXAMPLE = {
   items: [{ id: "acme", name: "Acme", base: "fluent2", brand_color: "#8a1538", font_family: "Segoe UI, sans-serif" }],
 };
 
+const ACCESS_EXAMPLE = { default_project_role: "none", require_second_approver: true };
+
 const KINDS = [
   "allowed-frameworks (frameworks)",
   "allowed-design-systems (ids)",
@@ -162,6 +164,21 @@ export function OrganizationPage() {
   return (
     <div className={styles.root}>
       <Title2 as="h1">Organization</Title2>
+      <VersionedJsonEditor
+        id="access"
+        title="Access settings"
+        label="Access (JSON)"
+        description="default_project_role is what members of the organization may do in projects they were not added to: none, viewer, editor or approver. With require_second_approver on, nobody can confirm something they wrote or requested themselves."
+        example={ACCESS_EXAMPLE}
+        load={async (signal) => {
+          const a = await api.getOrgAccess(signal);
+          return { version: a.version, value: a.access, note: note(a.version) };
+        }}
+        save={async (value, version) => {
+          const a = await api.saveOrgAccess(value, version);
+          return { version: a.version, value: a.access, note: note(a.version) };
+        }}
+      />
       <VersionedJsonEditor
         id="policies"
         title="Policies"

@@ -16,7 +16,8 @@ security policies.
 > - organization policies and brand themes;
 > - an evaluation harness with intervals, pinned datasets, an untuned holdout and an end-to-end benchmark.
 >
-> **Development authentication only: do not expose this build to untrusted users.**
+> **`AUTH_MODE=dev` trusts request headers and is for local use only.** Use `AUTH_MODE=oidc`
+> (ADR-0021) for anything other people can reach.
 
 ## Architecture at a glance
 
@@ -255,7 +256,6 @@ flowchart LR
 | Supply chain | Locked dependencies, SHA-pinned GitHub Actions, dependency audit, secret scan; secrets never in prompts, code or bundles | ADR-0006 |
 
 Known gaps:
-- development authentication only (roles come from a header);
 - container isolation, not gVisor or microVMs; the runner builds React projects only;
 - Angular output lacks edit/delete row actions and an HTTP store;
 - generated apps leave backend authentication to the deploying organisation;
