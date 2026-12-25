@@ -7560,7 +7560,8 @@
               {
                 "enum": [
                   "integer",
-                  "decimal"
+                  "decimal",
+                  "money"
                 ],
                 "type": "string"
               },

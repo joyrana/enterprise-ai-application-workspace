@@ -135,13 +135,11 @@ def test_selected_design_system_must_exist_and_match_the_framework(
 
     # Angular projects generate Angular + Material 3 code.
     code = client.get(f"/api/v1/projects/{pid}/code").json()
-    assert code["generator"] == "codegen-angular@0.1.0"
+    assert code["generator"] == "codegen-angular@0.2.0"
     assert code["design_system"] == "material3@1.0.0"
     assert "src/app/screens/adjustment-rules-screen.ts" in [f["path"] for f in code["files"]]
-    # The isolated runner only has the React toolchain; it says so instead of failing later.
-    build = client.post(f"/api/v1/projects/{pid}/builds")
-    assert build.status_code == 422
-    assert build.json()["type"] == "urn:workspace:error:build-not-supported"
+    # The isolated runner has the Angular toolchain too.
+    assert client.post(f"/api/v1/projects/{pid}/builds").status_code == 202
 
 
 def test_preview_is_tenant_scoped(client: TestClient, make_project: Callable[..., dict[str, Any]]) -> None:

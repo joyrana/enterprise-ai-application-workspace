@@ -1,7 +1,8 @@
 {
-  "node": ">=20.19",
+  "node": ">=22.18",
   "dependencies": {
     "@fluentui/react-components": "9.74.9",
+    "oidc-client-ts": "3.5.0",
     "react": "18.3.1",
     "react-dom": "18.3.1",
     "react-router-dom": "7.18.8"

@@ -1,7 +1,7 @@
 """Specification sections that a generated app does not implement.
 
-A person who writes "only approvers may edit" must not receive an app that silently lets
-everyone edit. Until a generator implements a section, every item in it is reported as a
+A person who writes "two approvers above 10,000" must not receive an app that silently ignores
+it. Until a generator implements a section, every item in it is reported as a
 warning next to the generated code.
 """
 
@@ -12,7 +12,6 @@ from appspec import ApplicationSpec
 from .validate import UiIssue
 
 _SECTIONS: tuple[tuple[str, str, str], ...] = (
-    ("authorization", "authorization-not-enforced", "Access rule '{id}' is not enforced by the generated app."),
     (
         "business_rules",
         "business-rule-not-implemented",

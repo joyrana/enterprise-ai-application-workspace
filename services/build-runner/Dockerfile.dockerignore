@@ -1,5 +1,7 @@
-# Only the lockfile pair and the container script enter the image build context.
+# Only the lockfile pairs and the container script enter the image build context.
 *
-!apps/workspace-web/package.json
-!apps/workspace-web/package-lock.json
+!toolchains/react/package.json
+!toolchains/react/package-lock.json
+!toolchains/angular/package.json
+!toolchains/angular/package-lock.json
 !services/build-runner/container/build.sh

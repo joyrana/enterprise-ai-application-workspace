@@ -82,10 +82,12 @@ def humanize(name: str) -> str:
     return text[:1].upper() + text[1:] if text else name
 
 
-def _number_kind(field_type: FieldType) -> Literal["integer", "decimal"] | None:
+def _number_kind(field_type: FieldType) -> Literal["integer", "decimal", "money"] | None:
     if field_type is FieldType.INTEGER:
         return "integer"
-    if field_type in (FieldType.DECIMAL, FieldType.MONEY):
+    if field_type is FieldType.MONEY:
+        return "money"
+    if field_type is FieldType.DECIMAL:
         return "decimal"
     return None
 

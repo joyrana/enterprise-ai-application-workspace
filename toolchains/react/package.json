@@ -1,0 +1,20 @@
+{
+  "name": "generated-react-toolchain",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Locked toolchain for generated React projects (see packages/codegen-react).",
+  "dependencies": {
+    "@fluentui/react-components": "9.74.9",
+    "oidc-client-ts": "3.5.0",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-router-dom": "7.18.8"
+  },
+  "devDependencies": {
+    "@types/react": "18.3.31",
+    "@types/react-dom": "18.3.7",
+    "@vitejs/plugin-react": "4.7.0",
+    "typescript": "5.6.3",
+    "vite": "6.4.6"
+  }
+}

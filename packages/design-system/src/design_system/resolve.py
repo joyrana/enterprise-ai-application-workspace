@@ -189,6 +189,9 @@ class _Fluent2:
                         text=f"Loaded from {field.options_from_entity} at runtime",
                     )
                 )
+            elif field.options:
+                # Nothing is chosen until the person chooses: a preselected first option would be saved unseen.
+                children.append(RenderNode(component=option, props={"value": ""}, text="Select…"))
             children.extend(RenderNode(component=option, props={"value": o}, text=o) for o in field.options)
         return RenderNode(
             component=self._c(construct, 0),
@@ -203,7 +206,7 @@ class _Fluent2:
         out: dict[str, Prop] = {}
         if field.required:
             out["required"] = True
-        if field.input == "number" and field.number_kind == "decimal":
+        if field.input == "number" and field.number_kind in ("decimal", "money"):
             out["step"] = "any"
         numeric = field.input in ("number", "date", "datetime")
         texty = field.input in ("text", "textarea")

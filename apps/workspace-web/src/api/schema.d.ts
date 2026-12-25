@@ -3408,7 +3408,7 @@ export interface components {
             /** Name */
             name: string;
             /** Number Kind */
-            number_kind?: ("integer" | "decimal") | null;
+            number_kind?: ("integer" | "decimal" | "money") | null;
             /** Options */
             options?: string[];
             /** Options From Entity */

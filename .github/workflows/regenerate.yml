@@ -47,9 +47,12 @@ jobs:
         run: |
           npm install --no-audit --no-fund
           npm run gen:api
-      - name: Resolve the Angular toolchain for generated Angular projects
-        working-directory: toolchains/angular
-        run: npm install --no-audit --no-fund --ignore-scripts
+      - name: Resolve the toolchains of generated projects, and the lockfiles generators embed
+        run: |
+          for name in react angular; do
+            (cd "toolchains/$name" && npm install --package-lock-only --no-audit --no-fund --ignore-scripts)
+            cp "toolchains/$name/package-lock.json" "packages/codegen-$name/src/codegen_$name/package-lock.json"
+          done
       - name: Apply locked formatters
         run: |
           uv run ruff format .
@@ -59,7 +62,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          git add uv.lock contracts apps/workspace-web/package-lock.json apps/workspace-web/src/api/schema.d.ts toolchains/angular/package-lock.json
+          git add uv.lock contracts apps/workspace-web/package-lock.json apps/workspace-web/src/api/schema.d.ts toolchains/*/package-lock.json
           git add -u # formatter changes to tracked files only
           if git diff --cached --quiet; then
             echo "Nothing to commit."

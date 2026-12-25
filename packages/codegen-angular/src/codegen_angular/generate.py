@@ -14,19 +14,31 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from importlib import resources
 from typing import Any
 
 from appspec import ApplicationSpec
-from appspec.model import FieldType
 from codegen_react import MANIFEST, GeneratedProject, GenerationBlocked, GenerationError, package_name, pascal
-from codegen_react.generate import design_system_label
+from codegen_react.data import (
+    MONEY_PATTERN,
+    access_test_ts,
+    access_ts,
+    entities_ts,
+    openapi_json,
+    reserved_field_issues,
+    shared,
+    value_kind,
+)
+from codegen_react.generate import BACKEND_README, design_system_label, package_lock
 from design_system import (
     BrandTheme,
     DesignSystemContract,
     UiDocument,
     brand_ramp,
+    derive_access,
     derive_document,
+    screen_needs,
     unenforced_sections,
     validate_document,
 )
@@ -45,14 +57,16 @@ from design_system.ir import (
     Text,
     Toolbar,
 )
-from design_system.validate import UiIssue
 
 from .template import Element, control_flow, identifier, interpolate, render, tags_and_attributes
 
 GENERATOR = "codegen-angular"
-GENERATOR_VERSION = "0.1.0"
+GENERATOR_VERSION = "0.2.0"
 _HEADINGS = {1: "h1", 2: "h2", 3: "h3", 4: "h4"}
-_NUMERIC = {FieldType.INTEGER, FieldType.DECIMAL, FieldType.MONEY}
+
+
+def _file(name: str) -> str:
+    return resources.files(__package__).joinpath("files", name).read_text("utf-8")
 
 
 def toolchain() -> dict[str, Any]:
@@ -75,18 +89,6 @@ def _header(spec_revision: int | None, contract: DesignSystemContract) -> str:
     )
 
 
-def _kind(field_type: FieldType) -> str:
-    if field_type in _NUMERIC:
-        return "number"
-    if field_type is FieldType.BOOLEAN:
-        return "boolean"
-    return "string"
-
-
-def _ts_type(field_type: FieldType) -> str:
-    return {"number": "number", "boolean": "boolean", "string": "string"}[_kind(field_type)]
-
-
 def _number(value: object) -> int | float | None:
     """A finite number from a rule value (numbers arrive as numbers or numeric strings)."""
     if isinstance(value, bool) or value is None:
@@ -98,11 +100,6 @@ def _number(value: object) -> int | float | None:
     if number != number or number in (float("inf"), float("-inf")):
         return None
     return int(number) if number.is_integer() else number
-
-
-def type_name(entity_id: str) -> str:
-    name = pascal(entity_id)
-    return name if name[:1].isalpha() else f"Entity{name}"
 
 
 class ScreenBuilder:
@@ -121,14 +118,12 @@ class ScreenBuilder:
         self.members: list[str] = []
         self.methods: list[str] = []
         self.imports: dict[str, set[str]] = {}
-        self.data_imports: set[str] = set()
         self.form_count = 0
         self.table_count = 0
         self.route_keys: dict[str, str] = {}
         self.uses_router = False
         self.uses_forms_helpers = False
-        self.uses_files = False
-        self.warnings: list[UiIssue] = []
+        self.uses_guard = False
         self.body: list[Element | str] = []
 
     # ------------------------------------------------------------------ helpers
@@ -145,7 +140,7 @@ class ScreenBuilder:
         self.uses_router = True
         return f"r.{self.route_keys[path]}"
 
-    def button(self, action: Action, *, in_form: bool, form_var: str | None = None) -> Element:
+    def button(self, action: Action, *, in_form: bool, form_var: str | None = None) -> list[Element | str]:
         self.need("@angular/material/button", "MatButtonModule")
         variant = "mat-flat-button" if action.intent in ("primary", "danger") else "mat-stroked-button"
         attrs: list[tuple[str, str | None]] = [(variant, None)]
@@ -157,8 +152,13 @@ class ScreenBuilder:
             attrs.append(("type", "button"))
             target = self.routes.get(action.target_screen or "")
             if action.action in ("navigate", "cancel") and target:
-                attrs.append(("(click)", f"go({self.route(target)})"))
-        return Element("button", attrs, [interpolate(self.text(action.label))])
+                key = self.route(target)
+                attrs.append(("(click)", f"go({key})"))
+                self.uses_guard = True
+                self.need("../live", "allowedPath")
+                button = Element("button", attrs, [interpolate(self.text(action.label))])
+                return [control_flow(f"@if (canOpen({key})) {{"), button, control_flow("}")]
+        return [Element("button", attrs, [interpolate(self.text(action.label))])]
 
     # ------------------------------------------------------------------ nodes
     def nodes(self, nodes: list[Node]) -> list[Element | str]:
@@ -198,7 +198,7 @@ class ScreenBuilder:
                 children.append(Element("span", [], [interpolate(self.text(" " + node.text))]))
             return [Element("div", [("class", f"message message-{node.intent}"), ("role", "status")], children)]
         if isinstance(node, Toolbar):
-            buttons: list[Element | str] = [self.button(a, in_form=False) for a in node.actions]
+            buttons: list[Element | str] = [e for a in node.actions for e in self.button(a, in_form=False)]
             toolbar_attrs: list[tuple[str, str | None]] = [
                 ("class", "toolbar"),
                 ("role", "toolbar"),
@@ -216,11 +216,18 @@ class ScreenBuilder:
         out: list[str] = []
         if field.required:
             out.append("Validators.requiredTrue" if field.input == "checkbox" else "Validators.required")
+        if field.number_kind == "money":
+            limits = {r.kind: str(r.value) for r in field.validation if re.fullmatch(MONEY_PATTERN, str(r.value))}
+            arguments = [literal(limits[k]) if k in limits else "undefined" for k in ("min", "max")]
+            self.need("../forms", "money")
+            out.append(f"money({', '.join(arguments)})" if limits.keys() & {"min", "max"} else "money()")
         for rule in field.validation:
             value = rule.value
             if rule.kind == "required" and "Validators.required" not in out and field.input != "checkbox":
                 out.append("Validators.required")
-            elif rule.kind in ("min", "max") and field.input == "number" and _number(value) is not None:
+            elif rule.kind in ("min", "max") and field.input == "number" and field.number_kind != "money":
+                if _number(value) is None:
+                    continue
                 out.append(f"Validators.{rule.kind}({literal(_number(value))})")
             elif rule.kind in ("min-length", "max-length") and field.input in ("text", "textarea"):
                 if isinstance(value, int | float) and float(value).is_integer() and 0 <= value <= 100_000:
@@ -237,18 +244,34 @@ class ScreenBuilder:
         self.need("@angular/forms", "ReactiveFormsModule", "FormGroup", "FormControl")
         self.uses_forms_helpers = True
         entity = self.entities.get(form.entity_id or "")
+        editing = identifier(f"editing{n}")
+        fills: list[str] = []
+        required_files: list[int] = []
         controls: list[str] = []
         labels: dict[str, str] = {}
         children: list[Element | str] = []
         has_files = any(f.input == "file" for f in form.fields)
+        stored = f"fieldValue({literal(entity.id)}, record, " if entity is not None else ""
         for i, field in enumerate(form.fields):
             cname = identifier(f"c{i}")
             labels[cname] = field.label
+            if field.input == "file":
+                self.need("../components", "FileField")
+                file_attrs: list[tuple[str, str | None]] = [("[label]", self.text(field.label))]
+                if field.required or any(r.kind == "required" for r in field.validation):
+                    required_files.append(i)
+                    file_attrs.append(("[required]", "true"))
+                if entity is not None:
+                    file_attrs.append(("[current]", f"stored{n}({i})"))
+                children.append(Element("app-file-field", [*file_attrs, ("(picked)", f"pick{n}({i}, $event)")]))
+                continue
             validators = self._validators(field)
-            if validators:
+            if any(v.startswith("Validators.") for v in validators):
                 self.need("@angular/forms", "Validators")
             vlist = f"[{', '.join(validators)}]"
+            value = f"{stored}{literal(field.name)})"
             if field.input == "checkbox":
+                fills.append(f'{cname}: {value} === "true"')
                 controls.append(
                     f"    {cname}: new FormControl<boolean>(false, {{ nonNullable: true, validators: {vlist} }}),"
                 )
@@ -257,20 +280,9 @@ class ScreenBuilder:
                     Element("mat-checkbox", [("formControlName", cname)], [interpolate(self.text(field.label))])
                 )
                 continue
-            if field.input == "file":
-                self.uses_files = True
-                children.append(
-                    Element(
-                        "label",
-                        [("class", "file-field")],
-                        [
-                            Element("span", [], [interpolate(self.text(field.label))]),
-                            Element("input", [("type", "file"), ("(change)", f"pickFile(files{n}, {i}, $event)")]),
-                        ],
-                    )
-                )
-                continue
-            if field.input == "number":
+            is_number = field.input == "number" and field.number_kind != "money"
+            fills.append(f'{cname}: {value} === "" ? null : Number({value})' if is_number else f"{cname}: {value}")
+            if is_number:
                 controls.append(f"    {cname}: new FormControl<number | null>(null, {{ validators: {vlist} }}),")
             else:
                 controls.append(
@@ -281,23 +293,29 @@ class ScreenBuilder:
             control_attrs: list[tuple[str, str | None]] = [("formControlName", cname)]
             if field.required:
                 control_attrs.append(("required", None))
+            after: list[Element | str] = []
             if field.input == "select":
                 self.need("@angular/material/input", "MatInputModule")
                 options: list[Element | str] = [Element("option", [("value", "")], [interpolate(self.text("Select…"))])]
                 if field.options_from_entity and field.options_from_entity in self.entities:
-                    self.data_imports |= {"stores", "displayName"}
+                    self.need("../live", "liveChoices")
                     ovar = identifier(f"choices{n}x{i}")
+                    chosen = '""'
+                    if entity is not None:
+                        chosen = f"fieldValue({literal(entity.id)}, this.{editing}.record(), {literal(field.name)})"
                     self.members.append(
-                        f"  protected readonly {ovar} = stores[{literal(field.options_from_entity)}].list;"
+                        f"  protected readonly {ovar} = "
+                        f"liveChoices({literal(field.options_from_entity)}, () => {chosen});"
                     )
-                    self.members.append(
-                        f"  protected readonly {ovar}Label = (record: Entity): string => "
-                        f"displayName({literal(field.options_from_entity)}, record);"
-                    )
-                    self.data_imports.add("Entity")
                     options += [
-                        control_flow(f"@for (record of {ovar}(); track record.id) {{"),
-                        Element("option", [("[value]", "record.id")], [interpolate(f"{ovar}Label(record)")]),
+                        control_flow(f"@for (choice of {ovar}.options(); track choice.id) {{"),
+                        Element("option", [("[value]", "choice.id")], [interpolate("choice.name")]),
+                        control_flow("}"),
+                    ]
+                    many = self.text("There are too many records to list them all.")
+                    after = [
+                        control_flow(f"@if ({ovar}.more()) {{"),
+                        Element("mat-hint", [], [interpolate(many)]),
                         control_flow("}"),
                     ]
                 else:
@@ -309,13 +327,17 @@ class ScreenBuilder:
                         control_flow("}"),
                     ]
                 inner.append(Element("select", [("matNativeControl", None), *control_attrs], options))
+                inner += after
             else:
                 self.need("@angular/material/input", "MatInputModule")
                 tag = "textarea" if field.input == "textarea" else "input"
                 attrs: list[tuple[str, str | None]] = [("matInput", None), *control_attrs]
                 if tag == "input":
                     input_type = {"text": "text", "number": "number", "date": "date", "datetime": "datetime-local"}
-                    attrs.append(("type", input_type.get(field.input, "text")))
+                    if field.number_kind == "money":
+                        attrs += [("type", "text"), ("inputmode", "decimal"), ("autocomplete", "off")]
+                    else:
+                        attrs.append(("type", input_type.get(field.input, "text")))
                     if field.input == "number" and field.number_kind == "decimal":
                         attrs.append(("step", "any"))
                 inner.append(Element(tag, attrs))
@@ -325,9 +347,11 @@ class ScreenBuilder:
             children.append(Element("mat-form-field", [("appearance", "outline")], inner))
 
         if form.actions:
-            action_buttons: list[Element | str] = [self.button(a, in_form=True) for a in form.actions]
+            action_buttons: list[Element | str] = [e for a in form.actions for e in self.button(a, in_form=True)]
             children.append(Element("div", [("class", "actions")], action_buttons))
         invalid, saved = identifier(f"invalid{n}"), identifier(f"saved{n}")
+        failed, saving = identifier(f"failed{n}"), identifier(f"saving{n}")
+        bound = entity is not None
         children += [
             control_flow(f"@if ({invalid}().length > 0) {{"),
             Element(
@@ -339,13 +363,29 @@ class ScreenBuilder:
                 ],
             ),
             control_flow("}"),
+        ]
+        if bound:
+            children += [
+                control_flow(f"@if ({failed}()) {{"),
+                Element(
+                    "div",
+                    [("class", "message message-error"), ("role", "alert")],
+                    [
+                        Element("strong", [], [interpolate(self.text("Could not save"))]),
+                        Element("p", [], [interpolate(f"{failed}()")]),
+                    ],
+                ),
+                control_flow("}"),
+            ]
+        result = ("Saved", " The record was saved.") if bound else ("Validated", " Saving is not specified.")
+        children += [
             control_flow(f"@if ({saved}()) {{"),
             Element(
                 "div",
                 [("class", "message message-success"), ("role", "status")],
                 [
-                    Element("strong", [], [interpolate(self.text("Validated"))]),
-                    Element("span", [], [interpolate(self.text(" Saving is not connected to a backend yet."))]),
+                    Element("strong", [], [interpolate(self.text(result[0]))]),
+                    Element("span", [], [interpolate(self.text(result[1]))]),
                 ],
             ),
             control_flow("}"),
@@ -360,45 +400,91 @@ class ScreenBuilder:
             f"  private readonly labels{n}: Record<string, string> = {literal(labels)};",
         ]
         if has_files:
-            self.members.append(f"  protected readonly files{n}: Record<number, string | null> = {{}};")
+            self.members.append(f"  private files{n}: Record<number, File | null | undefined> = {{}};")
+            self.methods += [
+                f"  protected pick{n}(index: number, file: File | null | undefined): void {{",
+                f"    this.files{n}[index] = file;",
+                "  }",
+            ]
+            if entity is not None:
+                self.need("../data/entities", "fileValue")
+                names = literal({i: f.name for i, f in enumerate(form.fields) if f.input == "file"})
+                self.members.append(f"  private readonly fileNames{n}: Record<number, string> = {names};")
+                self.methods += [
+                    f"  protected stored{n}(index: number) {{",
+                    f'    return fileValue(this.{editing}.record(), this.fileNames{n}[index] ?? "");',
+                    "  }",
+                ]
+        checks = [f"    const invalid = invalidLabels(this.{fvar}, this.labels{n});"]
+        for i in required_files:
+            has_stored = f" && !this.stored{n}({i})" if bound else ""
+            checks.append(f"    if (!this.files{n}[{i}]{has_stored}) invalid.push({literal(form.fields[i].label)});")
         save_lines = [f"    this.{saved}.set(true);"]
         if entity is not None:
-            self.data_imports.add("saveRecord")
-            entries = [
-                f"[{literal(f.name)}]: this.files{n}[{i}] ?? null"
-                if f.input == "file"
-                else f"[{literal(f.name)}]: raw.c{i}"
+            self.need("../data/entities", "saveRecord", "fieldValue")
+            self.need("../live", "liveRecord")
+            self.members += [
+                f'  protected readonly {failed} = signal("");',
+                f"  private {saving} = false;",
+                f"  protected readonly {editing} = liveRecord({literal(entity.id)}, (record) =>",
+                f"    this.{fvar}.reset({{ {', '.join(fills)} }}),",
+                "  );",
+            ]
+            entries = ", ".join(
+                f"[{literal(f.name)}]: " + (f"this.files{n}[{i}]" if f.input == "file" else f"raw.c{i}")
                 for i, f in enumerate(form.fields)
-            ]
-            record = ", ".join(entries)
+            )
             back = self.list_routes.get(entity.id)
-            save_lines = [
-                f"    const raw = this.{fvar}.getRawValue();",
-                f"    saveRecord({literal(entity.id)}, {{ {record} }});",
-            ]
+            done = [f"      this.{fvar}.reset();", f"      this.{saved}.set(true);"]
             if back and back != self.screen.route:
                 self.uses_router = True
-                save_lines.append(f"    void this.router.navigateByUrl({literal(back)});")
-            else:
-                save_lines.append(f"    this.{saved}.set(true);")
+                done = [f"      await this.router.navigateByUrl({literal(back)});"]
+            elif has_files:
+                done.insert(0, f"      this.files{n} = {{}};")
+            save_lines = [
+                f"    if (this.{saving}) return; // a double click must not save twice",
+                f"    this.{saving} = true;",
+                "    try {",
+                f"      const raw = this.{fvar}.getRawValue();",
+                f"      await saveRecord({literal(entity.id)}, {{ {entries} }}, this.{editing}.record());",
+                *done,
+                "    } catch (error) {",
+                f'      this.{failed}.set(error instanceof Error ? error.message : "Saving failed.");',
+                "    } finally {",
+                f"      this.{saving} = false;",
+                "    }",
+            ]
         self.methods += [
-            f"  protected submit{n}(): void {{",
+            f"  protected {'async ' if bound else ''}submit{n}(): {'Promise<void>' if bound else 'void'} {{",
             f"    this.{fvar}.markAllAsTouched();",
-            f"    if (this.{fvar}.invalid) {{",
-            f"      this.{invalid}.set(invalidLabels(this.{fvar}, this.labels{n}));",
-            f"      this.{saved}.set(false);",
-            "      return;",
-            "    }",
-            f"    this.{invalid}.set([]);",
+            *checks,
+            f"    this.{invalid}.set(invalid);",
+            f"    this.{saved}.set(false);",
+            *([f'    this.{failed}.set("");'] if bound else []),
+            "    if (invalid.length > 0) return;",
             *save_lines,
             "  }",
         ]
+        element = Element(
+            "form",
+            [("[formGroup]", fvar), ("(ngSubmit)", f"submit{n}()"), ("[attr.aria-label]", self.text(form.label))],
+            children,
+        )
+        if not bound:
+            return [element]
         return [
+            control_flow(f"@if ({editing}.problem()) {{"),
             Element(
-                "form",
-                [("[formGroup]", fvar), ("(ngSubmit)", f"submit{n}()"), ("[attr.aria-label]", self.text(form.label))],
-                children,
-            )
+                "div", [("class", "message message-warning"), ("role", "status")], [interpolate(f"{editing}.problem()")]
+            ),
+            control_flow("} @else {"),
+            control_flow(f"@if ({editing}.title()) {{"),
+            Element(
+                "div", [("class", "message message-info"), ("role", "status")], [interpolate(f"{editing}.title()")]
+            ),
+            control_flow("}"),
+            element,
+            control_flow("}"),
         ]
 
     # ------------------------------------------------------------------ tables
@@ -408,59 +494,84 @@ class ScreenBuilder:
         self.need("@angular/material/table", "MatTableModule")
         rows, columns = identifier(f"rows{n}"), identifier(f"columns{n}")
         entity = self.entities.get(table.entity_id or "")
-        if entity is not None:
-            self.data_imports.add("stores")
-            self.members.append(f"  protected readonly {rows} = stores[{literal(entity.id)}].list;")
-        else:
-            self.need("@angular/core", "signal")
-            self.members.append(f"  protected readonly {rows} = signal<readonly Record<string, unknown>[]>([]);")
-        if table.row_actions:
-            self.warnings.append(
-                UiIssue(
-                    path=f"/screens/{self.index}",
-                    code="angular-row-actions",
-                    severity="warning",
-                    message="Edit and delete row actions are not generated for Angular yet.",
-                )
-            )
+        kinds = {f.name: value_kind(f.type) for f in entity.fields} if entity is not None else {}
+        refs = {f.name: f.reference_entity_id for f in entity.fields} if entity is not None else {}
+        label = self.text(table.caption)
         column_ids = [f"c{i}" for i in range(len(table.columns))]
+        if entity is not None:
+            self.need("../live", "liveRecords")
+            self.need("../components", "Pages", "SearchRecords")
+            self.need("../data/entities", "display")
+            self.need("../data/store", "type Entity")
+            self.members += [
+                f"  protected readonly {rows} = liveRecords({literal(entity.id)});",
+                f"  protected readonly names{n} = {literal([c.key for c in table.columns])} as const;",
+            ]
+            self.methods += [
+                f"  protected cell{n}(row: Entity, index: number): string {{",
+                f'    return display({literal(entity.id)}, row, this.names{n}[index] ?? "");',
+                "  }",
+            ]
+            if any(kinds.get(c.key) == "file" for c in table.columns):
+                self.need("../data/entities", "fileValue")
+                self.need("../components", "FileLink")
+                self.methods += [
+                    f"  protected file{n}(row: Entity, index: number) {{",
+                    f'    return fileValue(row, this.names{n}[index] ?? "");',
+                    "  }",
+                ]
+            linked = {f"c{i}": refs[c.key] for i, c in enumerate(table.columns) if refs.get(c.key) in self.entities}
+            if linked:
+                self.need("../data/entities", "referenceId")
+                self.need("../components", "ReferenceName")
+                self.members.append(f"  protected readonly refs{n} = {literal(linked)} as const;")
+                self.methods += [
+                    f"  protected ref{n}(row: Entity, index: number): string | null {{",
+                    f'    return referenceId(row, this.names{n}[index] ?? "");',
+                    "  }",
+                ]
+            if table.row_actions:
+                column_ids.append("actions")
+        else:
+            linked = {}
         self.members.append(f"  protected readonly {columns} = {literal(column_ids)};")
-        cells: list[list[str]] = []
         definitions: list[Element | str] = []
         for i, column in enumerate(table.columns):
-            ref = None
-            if entity is not None and column.type == "reference":
-                field = next((f for f in entity.fields if f.name == column.key), None)
-                ref = field.reference_entity_id if field is not None else None
-            if ref is not None and ref in self.entities:
-                cells.append([column.key, ref])
+            heading: Element | str = interpolate(self.text(column.label))
+            head_attrs: list[tuple[str, str | None]] = [("mat-header-cell", None), ("*matHeaderCellDef", None)]
+            kind = kinds.get(column.key)
+            if kind is not None and kind not in ("file", "reference"):
+                name = f"names{n}[{i}]"
+                head_attrs.append(("[attr.aria-sort]", f"{rows}.ariaSort({name})"))
+                heading = Element(
+                    "button",
+                    [("type", "button"), ("class", "sort"), ("(click)", f"{rows}.sortBy({name})")],
+                    [
+                        Element("span", [], [heading]),
+                        Element("span", [], [interpolate(f"{rows}.arrow({name})")]),
+                    ],
+                )
+            cell: Element | str
+            if f"c{i}" in linked:
+                cell = Element("app-reference-name", [("[entity]", f"refs{n}.c{i}"), ("[id]", f"ref{n}(row, {i})")])
+            elif kind == "file":
+                cell = Element("app-file-link", [("[file]", f"file{n}(row, {i})")])
             else:
-                cells.append([column.key])
+                cell = interpolate(f"cell{n}(row, {i})")
+            if entity is None:
+                cell = interpolate(self.text(""))
             definitions.append(
                 Element(
                     "ng-container",
                     [("matColumnDef", f"c{i}")],
                     [
-                        Element(
-                            "th",
-                            [("mat-header-cell", None), ("*matHeaderCellDef", None)],
-                            [interpolate(self.text(column.label))],
-                        ),
-                        Element(
-                            "td", [("mat-cell", None), ("*matCellDef", "let row")], [interpolate(f"cell{n}(row, {i})")]
-                        ),
+                        Element("th", head_attrs, [heading]),
+                        Element("td", [("mat-cell", None), ("*matCellDef", "let row")], [cell]),
                     ],
                 )
             )
-        self.data_imports |= {"formatValue", "displayRef"}
-        self.members.append(f"  private readonly cells{n}: readonly (readonly string[])[] = {literal(cells)};")
-        self.methods += [
-            f"  protected cell{n}(row: Record<string, unknown>, index: number): string {{",
-            f"    const [key, ref] = this.cells{n}[index] ?? [];",
-            '    if (key === undefined) return "";',
-            "    return ref ? displayRef(ref, row[key]) : formatValue(row[key]);",
-            "  }",
-        ]
+        if entity is not None and table.row_actions:
+            definitions.append(self._row_actions(table, entity.id, n))
         empty = self.text(table.empty_text)
         definitions += [
             Element("tr", [("mat-header-row", None), ("*matHeaderRowDef", columns)]),
@@ -472,18 +583,79 @@ class ScreenBuilder:
                     Element(
                         "td",
                         [("class", "mat-mdc-cell empty"), ("[attr.colspan]", f"{columns}.length")],
-                        [interpolate(empty)],
+                        [interpolate(f"{rows}.message({empty})" if entity is not None else empty)],
                     )
                 ],
             ),
         ]
-        return [
-            Element(
-                "table",
-                [("mat-table", None), ("[dataSource]", f"{rows}()"), ("[attr.aria-label]", self.text(table.caption))],
-                definitions,
-            )
-        ]
+        source = f"{rows}.items()" if entity is not None else "none"
+        if entity is None and "  protected readonly none: readonly unknown[] = [];" not in self.members:
+            self.members.append("  protected readonly none: readonly unknown[] = [];")
+        element = Element(
+            "table", [("mat-table", None), ("[dataSource]", source), ("[attr.aria-label]", label)], definitions
+        )
+        if entity is None:
+            return [element]
+        about: list[tuple[str, str | None]] = [("[records]", rows), ("[label]", label)]
+        return [Element("app-search-records", about), element, Element("app-pages", about)]
+
+    def _row_actions(self, table: Table, entity_id: str, n: int) -> Element:
+        entity = literal(entity_id)
+        self.need("../live", "allowed")
+        buttons: list[Element | str] = []
+        for action in table.row_actions:
+            target = self.routes.get(action.target_screen or "")
+            if action.action == "edit-record" and target:
+                self.uses_router = True
+                self.need("@angular/material/button", "MatButtonModule")
+                self.need("../data/entities", "displayName")
+                self.methods += [
+                    f"  protected canEdit{n}(): boolean {{",
+                    f'    return allowed({entity}, "update");',
+                    "  }",
+                    f"  protected editLabel{n}(row: Entity): string {{",
+                    f"    return {literal(action.label + ' ')} + displayName({entity}, row);",
+                    "  }",
+                    f"  protected edit{n}(row: Entity): void {{",
+                    f"    void this.router.navigate([{literal(target)}], {{ queryParams: {{ id: row.id }} }});",
+                    "  }",
+                ]
+                attrs: list[tuple[str, str | None]] = [
+                    ("mat-stroked-button", None),
+                    ("type", "button"),
+                    ("[attr.aria-label]", f"editLabel{n}(row)"),
+                    ("(click)", f"edit{n}(row)"),
+                ]
+                buttons += [
+                    control_flow(f"@if (canEdit{n}()) {{"),
+                    Element("button", attrs, [interpolate(self.text(action.label))]),
+                    control_flow("}"),
+                ]
+            elif action.action == "delete-record":
+                self.need("../components", "ConfirmDelete")
+                self.members.append(f"  protected readonly entity{n} = {entity} as const;")
+                self.methods += [
+                    f"  protected canDelete{n}(): boolean {{",
+                    f'    return allowed({entity}, "delete");',
+                    "  }",
+                ]
+                buttons += [
+                    control_flow(f"@if (canDelete{n}()) {{"),
+                    Element("app-confirm-delete", [("[entity]", f"entity{n}"), ("[record]", "row")]),
+                    control_flow("}"),
+                ]
+        return Element(
+            "ng-container",
+            [("matColumnDef", "actions")],
+            [
+                Element(
+                    "th",
+                    [("mat-header-cell", None), ("*matHeaderCellDef", None)],
+                    [interpolate(self.text("Actions"))],
+                ),
+                Element("td", [("mat-cell", None), ("*matCellDef", "let row")], buttons),
+            ],
+        )
 
     # ------------------------------------------------------------------ file
     def file(self, header: str) -> tuple[str, str]:
@@ -502,23 +674,21 @@ class ScreenBuilder:
         lines = [header.rstrip("\n"), "", f'import {{ {", ".join(sorted(set(imports)))} }} from "@angular/core";']
         if self.uses_router:
             lines.append('import { Router } from "@angular/router";')
-        for module in sorted(self.imports):
-            lines.append(f"import {{ {', '.join(sorted(self.imports[module]))} }} from {literal(module)};")
-        data = sorted(self.data_imports - {"Entity"})
-        if data or "Entity" in self.data_imports:
-            names = data + (["type Entity"] if "Entity" in self.data_imports else [])
-            lines.append(f'import {{ {", ".join(names)} }} from "../data/entities";')
         if self.uses_forms_helpers:
-            helpers = ["errorText", "fixText", "invalidLabels", "joinLabels"] + (
-                ["pickFile"] if self.uses_files else []
-            )
-            lines.append(f'import {{ {", ".join(helpers)} }} from "../forms";')
+            self.need("../forms", "errorText", "fixText", "invalidLabels", "joinLabels")
+        for module in sorted(self.imports, key=lambda m: (m.startswith("."), m)):
+            lines.append(f"import {{ {', '.join(sorted(self.imports[module]))} }} from {literal(module)};")
         texts = {f"k{i}": v for i, v in enumerate(self.texts)}
         lines += ["", f"const TEXT = {literal(texts)} as const;"]
         if self.route_keys:
             lines.append(f"const ROUTES = {literal({k: p for p, k in self.route_keys.items()})} as const;")
         component_imports = sorted(
-            {name for module, names in self.imports.items() for name in names if name.endswith("Module")}
+            {
+                name
+                for module, names in self.imports.items()
+                for name in names
+                if name.endswith("Module") or module == "../components"
+            }
         )
         lines += [
             "",
@@ -536,6 +706,8 @@ class ScreenBuilder:
             lines.append("  protected readonly r = ROUTES;")
         if self.uses_router:
             lines.append("  private readonly router = inject(Router);")
+        if self.uses_guard:
+            lines.append("  protected readonly canOpen = allowedPath;")
         lines += self.members
         if self.uses_forms_helpers:
             lines += [
@@ -543,8 +715,6 @@ class ScreenBuilder:
                 "  protected readonly fixText = fixText;",
                 "  protected readonly joinLabels = joinLabels;",
             ]
-            if self.uses_files:
-                lines.append("  protected readonly pickFile = pickFile;")
         if self.route_keys:
             lines += ["", "  protected go(path: string): void {", "    void this.router.navigateByUrl(path);", "  }"]
         if self.methods:
@@ -555,171 +725,6 @@ class ScreenBuilder:
     def used(self) -> tuple[set[str], set[str]]:
         """Element and attribute names in the last rendered template (for contract checks)."""
         return tags_and_attributes(self.body)
-
-
-FORMS_TS = """import type { AbstractControl, FormGroup } from "@angular/forms";
-
-/** The message mat-error shows for an invalid control (rules come from the specification). */
-export function errorText(control: AbstractControl | null): string {
-  const errors = control?.errors;
-  if (!errors) return "";
-  if (errors["required"]) return "This field is required.";
-  if (errors["min"]) return `Enter ${errors["min"].min} or more.`;
-  if (errors["max"]) return `Enter ${errors["max"].max} or less.`;
-  if (errors["minlength"]) return `Enter at least ${errors["minlength"].requiredLength} characters.`;
-  if (errors["maxlength"]) return `Enter at most ${errors["maxlength"].requiredLength} characters.`;
-  if (errors["pattern"]) return "Use the expected format.";
-  return "Check this value.";
-}
-
-export function invalidLabels(form: FormGroup, labels: Record<string, string>): string[] {
-  return Object.entries(form.controls)
-    .filter(([, control]) => control.invalid)
-    .map(([name]) => labels[name] ?? name);
-}
-
-export function fixText(count: number): string {
-  return `Fix ${count} field(s)`;
-}
-
-export function joinLabels(labels: readonly string[]): string {
-  return " " + labels.join(", ");
-}
-
-/** File inputs are not part of reactive forms; the chosen file's name is kept per field. */
-export function pickFile(files: Record<number, string | null>, index: number, event: Event): void {
-  const input = event.target as HTMLInputElement | null;
-  files[index] = input?.files?.[0]?.name ?? null;
-}
-"""
-
-STORE_TS = """import { signal, type Signal, type WritableSignal } from "@angular/core";
-
-export interface Entity {
-  id: string;
-}
-
-function newId(): string {
-  return typeof crypto !== "undefined" && "randomUUID" in crypto
-    ? crypto.randomUUID()
-    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-/** Keeps records in this browser (localStorage when available, otherwise in memory), as a signal. */
-export class LocalStore<T extends Entity> {
-  private readonly key: string;
-  private readonly items: WritableSignal<readonly T[]>;
-  readonly list: Signal<readonly T[]>;
-
-  constructor(collection: string) {
-    this.key = `generated-app:${collection}`;
-    this.items = signal(this.load());
-    this.list = this.items.asReadonly();
-  }
-
-  create(values: Omit<T, "id">): T {
-    const record = { ...values, id: newId() } as T;
-    this.commit([...this.items(), record]);
-    return record;
-  }
-
-  remove(id: string): void {
-    this.commit(this.items().filter((r) => r.id !== id));
-  }
-
-  private load(): readonly T[] {
-    try {
-      const saved = window.localStorage.getItem(this.key);
-      return saved ? (JSON.parse(saved) as T[]) : [];
-    } catch {
-      return [];
-    }
-  }
-
-  private commit(next: readonly T[]): void {
-    this.items.set(next);
-    try {
-      window.localStorage.setItem(this.key, JSON.stringify(next));
-    } catch {
-      // Storage unavailable (private mode, quota): keep the records in memory.
-    }
-  }
-}
-"""
-
-_ENTITY_HELPERS = """
-/** Converts form values to a typed record and stores it. */
-export function saveRecord(entity: EntityName, values: Record<string, unknown>): void {
-  const record: Record<string, string | number | boolean | null> = {};
-  for (const [name, kind] of Object.entries(FIELD_KINDS[entity])) {
-    const raw = values[name];
-    if (kind === "boolean") record[name] = raw === true;
-    else if (raw === null || raw === undefined || raw === "") record[name] = null;
-    else if (kind === "number") record[name] = Number(raw);
-    else record[name] = String(raw);
-  }
-  (stores[entity] as unknown as LocalStore<Entity>).create(record as Omit<Entity, "id">);
-}
-
-/** A short human label for a record: its first non-empty field, or a shortened id. */
-export function displayName(entity: string, record: Entity): string {
-  const kinds = FIELD_KINDS[entity as EntityName];
-  const values = record as unknown as Record<string, unknown>;
-  for (const name of Object.keys(kinds ?? {})) {
-    const value = values[name];
-    if (value !== null && value !== undefined && value !== "") return formatValue(value);
-  }
-  return record.id.slice(0, 8);
-}
-
-export function displayRef(entity: string, id: unknown): string {
-  if (typeof id !== "string" || !id) return "—";
-  const store = stores[entity as EntityName] as unknown as LocalStore<Entity> | undefined;
-  const match = store?.list().find((r) => r.id === id);
-  return match ? displayName(entity, match) : id.slice(0, 8);
-}
-
-export function formatValue(value: unknown): string {
-  if (value === null || value === undefined || value === "") return "—";
-  if (typeof value === "boolean") return value ? "Yes" : "No";
-  if (typeof value === "number") return value.toLocaleString();
-  return String(value);
-}
-"""
-
-
-def entities_ts(spec: ApplicationSpec, header: str) -> str:
-    lines = [header.rstrip("\n"), "", 'import { LocalStore, type Entity } from "./store";', ""]
-    if not spec.entities:
-        lines += [
-            "export type { Entity };",
-            "// No data entities are specified yet.",
-            "export const stores: Record<string, LocalStore<Entity>> = {};",
-            "",
-        ]
-        return "\n".join(lines)
-    lines.append("export type { Entity };")
-    lines.append("")
-    for entity in spec.entities:
-        lines.append(f"/** Generated from entity {literal(entity.id)}. */")
-        lines.append(f"export interface {type_name(entity.id)} extends Entity {{")
-        for field in entity.fields:
-            lines.append(f"  {literal(field.name)}: {_ts_type(field.type)}{'' if field.required else ' | null'};")
-        lines += ["}", ""]
-    lines.append("export const stores = {")
-    lines += [f"  {literal(e.id)}: new LocalStore<{type_name(e.id)}>({literal(e.id)})," for e in spec.entities]
-    lines += ["};", "", "export type EntityName = keyof typeof stores;", ""]
-    kinds = []
-    for entity in spec.entities:
-        entries = ", ".join(f"{literal(f.name)}: {literal(_kind(f.type))}" for f in entity.fields)
-        kinds.append(f"  {literal(entity.id)}: {{ {entries} }},")
-    lines += [
-        'const FIELD_KINDS: Record<EntityName, Record<string, "string" | "number" | "boolean">> = {',
-        *kinds,
-        "};",
-        _ENTITY_HELPERS,
-    ]
-    return "\n".join(lines)
 
 
 STYLES_CSS = """/* Generated styles: Material 3 system variables (--mat-sys-*) with fallbacks. */
@@ -751,6 +756,19 @@ body {
   .app-body {
     grid-template-columns: 1fr;
   }
+}
+.app-side > app-session-bar {
+  display: grid;
+  gap: 8px;
+  padding: 0 24px;
+}
+button.sort {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
 }
 .app-nav ul {
   list-style: none;
@@ -878,58 +896,33 @@ def brand_css(theme: BrandTheme | None) -> str:
 
 def _app_ts(header: str, title: str, links: list[tuple[str, str]]) -> str:
     data = [{"path": "/" + path, "label": label} for path, label in links]
-    return "\n".join(
-        [
-            header.rstrip("\n"),
-            "",
-            'import { Component } from "@angular/core";',
-            'import { RouterLink, RouterLinkActive, RouterOutlet } from "@angular/router";',
-            "",
-            f"const TITLE = {literal(title)};",
-            f"const LINKS = {literal(data)} as const;",
-            "",
-            "@Component({",
-            '  selector: "app-root",',
-            "  imports: [RouterLink, RouterLinkActive, RouterOutlet],",
-            "  template: `",
-            '    <header class="app-header"><span class="app-title">{{ title }}</span></header>',
-            '    <div class="app-body">',
-            '      <nav class="app-nav" aria-label="Screens">',
-            "        <ul>",
-            "          @for (link of links; track link.path) {",
-            "            <li>",
-            '              <a [routerLink]="link.path" routerLinkActive="active" ariaCurrentWhenActive="page">',
-            "                {{ link.label }}",
-            "              </a>",
-            "            </li>",
-            "          }",
-            "        </ul>",
-            "      </nav>",
-            "      <main><router-outlet /></main>",
-            "    </div>",
-            "  `,",
-            "})",
-            "export class App {",
-            "  protected readonly title = TITLE;",
-            "  protected readonly links = LINKS;",
-            "}",
-            "",
-        ]
+    return (
+        header + "\n" + _file("app.ts").replace('"/* title */"', literal(title)).replace("[/* links */]", literal(data))
     )
 
 
 def _routes_ts(header: str, screens: list[tuple[str, str, str]]) -> str:
     lines = [header.rstrip("\n"), "", 'import type { Routes } from "@angular/router";']
+    if screens:
+        lines.append('import { allowedPath } from "./live";')
     for cls, _, _ in screens:
         lines.append(f"import {{ {cls} }} from {literal('./screens/' + cls_file(cls))};")
     lines += ["", "export const routes: Routes = ["]
     for cls, path, title in screens:
         lines.append(f"  {{ path: {literal(path)}, component: {cls}, title: {literal(title)} }},")
     if screens:
-        first = screens[0][1]
-        lines.append(f'  {{ path: "", pathMatch: "full", redirectTo: {literal(first)} }},')
-        lines.append(f'  {{ path: "**", redirectTo: {literal(first)} }},')
+        lines.append('  { path: "", pathMatch: "full", redirectTo: firstScreen },')
+        lines.append('  { path: "**", redirectTo: firstScreen },')
     lines += ["];", ""]
+    if screens:
+        paths = literal(["/" + path for _, path, _ in screens])
+        lines += [
+            "/** The first screen this person may open. */",
+            "function firstScreen(): string {",
+            f"  return {paths}.find(allowedPath) ?? {literal('/' + screens[0][1])};",
+            "}",
+            "",
+        ]
     return "\n".join(lines)
 
 
@@ -950,7 +943,12 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
         "private": True,
         "version": "0.1.0",
         "engines": {"node": tools["node"]},
-        "scripts": {"start": "ng serve", "build": "ng build", "watch": "ng build --watch"},
+        "scripts": {
+            "start": "ng serve",
+            "build": "ng build",
+            "watch": "ng build --watch",
+            "test": 'node --test "tests/*.test.ts"',
+        },
         "dependencies": tools["dependencies"],
         "devDependencies": tools["devDependencies"],
     }
@@ -973,6 +971,7 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
                             "index": "src/index.html",
                             "tsConfig": "tsconfig.json",
                             "outputPath": "dist",
+                            "assets": [{"glob": "**/*", "input": "public"}],
                             "styles": ["@angular/material/prebuilt-themes/azure-blue.css", "src/styles.css"],
                         },
                         "configurations": {
@@ -1021,6 +1020,8 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
     safe_title = html.escape(" ".join(title.split()))
     return {
         "package.json": json.dumps(package, indent=2) + "\n",
+        "package-lock.json": package_lock("codegen_angular", name, package["engines"]),
+        "public/config.json": "{}\n",
         "angular.json": json.dumps(angular, indent=2) + "\n",
         "tsconfig.json": json.dumps(tsconfig, indent=2) + "\n",
         ".gitignore": "node_modules/\ndist/\n.angular/\nout-tsc/\n",
@@ -1030,16 +1031,13 @@ def _static_files(name: str, title: str, header: str) -> dict[str, str]:
             '    <base href="/" />\n    <meta name="viewport" content="width=device-width, initial-scale=1" />\n'
             "  </head>\n  <body>\n    <app-root></app-root>\n  </body>\n</html>\n"
         ),
-        "src/main.ts": header
-        + "\n"
-        + 'import { provideZonelessChangeDetection } from "@angular/core";\n'
-        + 'import { bootstrapApplication } from "@angular/platform-browser";\n'
-        + 'import { provideRouter } from "@angular/router";\n'
-        + 'import { App } from "./app/app";\n'
-        + 'import { routes } from "./app/app.routes";\n\n'
-        + "bootstrapApplication(App, {\n"
-        + "  providers: [provideZonelessChangeDetection(), provideRouter(routes)],\n"
-        + "}).catch((error: unknown) => console.error(error));\n",
+        "src/main.ts": header + "\n" + _file("main.ts"),
+        "src/app/components.ts": header + "\n" + _file("components.ts"),
+        "src/app/live.ts": header + "\n" + _file("live.ts"),
+        "src/app/forms.ts": header + "\n" + _file("forms.ts"),
+        "src/app/session.ts": header + "\n" + shared("session.ts"),
+        **{f"src/app/data/{part}.ts": header + "\n" + shared(f"{part}.ts") for part in ("decimal", "pager", "store")},
+        "tests/store.test.ts": header + "\n" + shared("store.test.ts").replace("../src/data/", "../src/app/data/"),
         "src/styles.css": STYLES_CSS,
     }
 
@@ -1053,11 +1051,9 @@ def _readme(
         f"Generated by `{GENERATOR}@{GENERATOR_VERSION}` from specification revision "
         f"{spec_revision if spec_revision is not None else '(unsaved)'}, UI IR v1, design system "
         f"{contract.name} (`{contract.library.package}@{contract.library.version}`).\n\n"
-        "```bash\nnpm ci\nnpm start      # http://localhost:4200\nnpm run build  # dist/browser\n```\n\n"
-        "| Screen | Route |\n|---|---|\n"
-        f"{rows}\n\n"
-        "Records are kept in the browser (localStorage). Edit and delete row actions and an HTTP data store "
-        "are generated for React projects so far, not yet for Angular.\n"
+        + BACKEND_README.format(serve="npm start        # http://localhost:4200")
+        + "| Screen | Route |\n|---|---|\n"
+        f"{rows}\n"
     )
 
 
@@ -1081,7 +1077,13 @@ def generate_project(
     if contract.framework != "angular":
         raise GenerationError(f"{contract.name} is not an Angular design system")
     document = document or derive_document(spec, spec_revision=spec_revision)
-    issues = validate_document(document, spec)
+    access = derive_access(spec)
+    issues = [
+        *unenforced_sections(spec),
+        *access.issues,
+        *reserved_field_issues(spec),
+        *validate_document(document, spec),
+    ]
     errors = [i for i in issues if i.severity == "error"]
     if errors:
         raise GenerationBlocked(errors)
@@ -1092,10 +1094,12 @@ def generate_project(
     files: dict[str, str] = {}
     files.update(_static_files(package_name(title), title, header))
     files["src/styles.css"] += brand_css(theme)
-    files["src/app/forms.ts"] = header + "\n" + FORMS_TS
-    files["src/app/data/store.ts"] = header + "\n" + STORE_TS
-    files["src/app/data/entities.ts"] = entities_ts(spec, header)
-    warnings = [*unenforced_sections(spec), *(i for i in issues if i.severity == "warning")]
+    needs = {screen.route: screen_needs(screen, access) for screen in document.screens}
+    files["src/app/access.ts"] = header + access_ts(spec, access, needs)
+    files["tests/access.test.ts"] = header + access_test_ts(spec, access, "../src/app/access.ts")
+    files["src/app/data/entities.ts"] = header + "\n" + entities_ts(spec)
+    files["api/openapi.json"] = openapi_json(spec, access, f"{GENERATOR}@{GENERATOR_VERSION}", spec_revision)
+    warnings = [i for i in issues if i.severity == "warning"]
     registered: list[tuple[str, str, str]] = []
     seen: set[str] = set()
     for index, screen in enumerate(document.screens):
@@ -1106,7 +1110,6 @@ def generate_project(
         seen.add(cls)
         files[f"src/app/screens/{cls_file(cls)}.ts"] = source
         registered.append((cls, screen.route.lstrip("/"), screen.title))
-        warnings += builder.warnings
     files["src/app/app.ts"] = _app_ts(header, title, [(p, t) for _, p, t in registered])
     files["src/app/app.routes.ts"] = _routes_ts(header, registered)
     files["README.md"] = _readme(title, spec_revision, contract, registered)
