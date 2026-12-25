@@ -38,6 +38,8 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
+from .config import RunExecution
+
 
 class Base(DeclarativeBase):
     pass
@@ -178,6 +180,11 @@ class WorkflowRun(Base):
         UUID(as_uuid=True), ForeignKey("workflows.id", ondelete="CASCADE")
     )
     workflow_step: Mapped[int | None] = mapped_column(Integer)
+    #: Which worker holds the run, until when, and how many times it was started (ADR-0020).
+    worker: Mapped[str | None] = mapped_column(String(128))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
         CheckConstraint(f"status IN {RUN_STATUSES!r}", name="ck_workflow_runs_status"),
@@ -185,6 +192,7 @@ class WorkflowRun(Base):
         Index("ix_workflow_runs_tenant_project_created", "tenant_id", "project_id", "created_at"),
         Index("ix_workflow_runs_tenant_status", "tenant_id", "status"),
         Index("ix_workflow_runs_workflow", "workflow_id"),
+        Index("ix_workflow_runs_status_created", "status", "created_at"),
     )
 
 
@@ -208,6 +216,9 @@ class Build(Base):
     report: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     requested_by: Mapped[str] = mapped_column(String(128), nullable=False)
     worker: Mapped[str | None] = mapped_column(String(128))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    lease_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -237,9 +248,13 @@ class OrgSettings(Base):
 class Database:
     """Owns the engine and session factory for one application instance."""
 
-    def __init__(self, url: str) -> None:
-        self.engine: Engine = create_engine(url, pool_pre_ping=True, pool_size=5, max_overflow=5)
-        self._sessions = sessionmaker(bind=self.engine, expire_on_commit=False)
+    def __init__(
+        self, url: str, *, run_execution: RunExecution = RunExecution.INLINE, pool_size: int = 5, max_overflow: int = 5
+    ) -> None:
+        self.engine: Engine = create_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow)
+        # Recovery differs by mode: only a deployment with workers may leave work queued.
+        info = {"run_execution": run_execution}
+        self._sessions = sessionmaker(bind=self.engine, expire_on_commit=False, info=info)
 
     def session(self) -> Iterator[Session]:
         with self._sessions() as session:

@@ -14,7 +14,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-import time
+import socket
+from pathlib import Path
 
 from build_runner import SandboxLimits
 
@@ -22,6 +23,7 @@ from . import builds
 from .config import Settings
 from .db import Database
 from .logs import configure_logging
+from .worker_loop import poll, stop_on_signals
 
 log = logging.getLogger("workspace_api.build_worker")
 
@@ -32,22 +34,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll", type=float, default=2.0, help="seconds between polls when idle")
     parser.add_argument("--image", default=os.environ.get("BUILD_RUNNER_IMAGE", "workspace-build-runner:local"))
     parser.add_argument("--timeout", type=float, default=300.0, help="per-build wall-clock limit in seconds")
+    parser.add_argument("--alive-file", type=Path, default=None, help="touched while the worker is healthy")
     args = parser.parse_args(argv)
+    if not 1 <= args.timeout <= 840:
+        parser.error("--timeout must be between 1 and 840 seconds (the image ends any build after 900)")
     settings = Settings.from_env()
     configure_logging(settings.log_level)
 
     db = Database(settings.database_url)
     limits = SandboxLimits(timeout_s=args.timeout)
+    worker = f"{socket.gethostname()}:{os.getpid()}"
+
+    def step() -> bool:
+        build_id = builds.process_one(db, args.image, limits, worker=worker)
+        if build_id is not None:
+            log.info("build finished", extra={"build_id": str(build_id)})
+        return build_id is not None
+
     try:
-        while True:
-            build_id = builds.process_one(db, args.image, limits)
-            if build_id is not None:
-                log.info("finished build %s", build_id)
-            if args.once:
-                return 0
-            if build_id is None:
-                time.sleep(args.poll)
-    except KeyboardInterrupt:
+        if args.once:
+            step()
+            return 0
+        # On SIGTERM the current build finishes (it is bounded by --timeout), then the worker exits.
+        poll(step, stop_on_signals(), idle_s=args.poll, alive_file=args.alive_file)
         return 0
     finally:
         db.dispose()

@@ -113,10 +113,10 @@ def test_stale_running_builds_are_recovered(client: TestClient, app: FastAPI, pi
         session.execute(
             update(Build)
             .where(Build.id == build["id"])
-            .values(status="running", started_at=datetime.now(UTC) - timedelta(hours=1))
+            .values(status="running", started_at=datetime.now(UTC) - timedelta(hours=1), attempts=2)
         )
         session.commit()
-        assert builds.recover_stale(session, SandboxLimits(timeout_s=60)) == 1
+        assert builds.recover_stale(session) == 1
     finally:
         session.close()
     recovered = client.get(f"/api/v1/projects/{pid}/builds/{build['id']}").json()

@@ -5,35 +5,40 @@ workspace_api.build_worker``) claims queued builds, generates the project archiv
 through ``build_runner`` (verification, then a locked-down container) and stores the report.
 The API never starts a container or executes generated code.
 
-Bounds: one active build per project; a build that stays ``running`` past the runner deadline
-plus a grace period (for example because a worker crashed) is marked ``runner_error``.
+Bounds: one active build per project and a few per tenant. A build whose worker crashed is
+started again once its lease expires, and marked ``runner_error`` after repeated crashes.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import tempfile
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from build_runner import BuildReport, SandboxLimits, build_archive
 from codegen_react import toolchain
 
-from . import code, service
+from . import code, leases, service
 from .auth import Principal
 from .db import BUILD_ACTIVE, Build, Database
-from .errors import BuildAlreadyActive, BuildNotSupported, NotFound
+from .errors import BuildAlreadyActive, BuildNotSupported, NotFound, TooManyBuilds
 from .schemas import BuildOut, BuildPage, BuildReportOut
 
+log = logging.getLogger("workspace_api.builds")
+
 DEFAULT_LIMITS = SandboxLimits()
-STALE_GRACE = timedelta(minutes=5)
+MAX_BUILD_ATTEMPTS = 2
+MAX_ACTIVE_BUILDS_PER_TENANT = 5
 
 #: (archive path, output dir, toolchain, image, limits) -> report. Injected in tests.
 Builder = Callable[[Path, Path, dict[str, Any], str, SandboxLimits], BuildReport]
@@ -87,6 +92,14 @@ def request_build(session: Session, principal: Principal, project_id: uuid.UUID,
         raise BuildNotSupported(
             f"The isolated runner builds React projects so far; {generated.generator} output is built in CI only."
         )
+    leases.lock_tenant(session, "builds", principal.tenant_id)
+    tenant_active = session.scalar(
+        select(func.count())
+        .select_from(Build)
+        .where(Build.tenant_id == principal.tenant_id, Build.status.in_(BUILD_ACTIVE))
+    )
+    if (tenant_active or 0) >= MAX_ACTIVE_BUILDS_PER_TENANT:
+        raise TooManyBuilds(f"At most {MAX_ACTIVE_BUILDS_PER_TENANT} builds may be active at once. Try again shortly.")
     build = Build(
         tenant_id=principal.tenant_id,
         project_id=project.id,
@@ -129,40 +142,46 @@ def get_build(session: Session, principal: Principal, project_id: uuid.UUID, bui
 # --------------------------------------------------------------------------- worker side
 
 
-def recover_stale(session: Session, limits: SandboxLimits = DEFAULT_LIMITS) -> int:
-    """Mark builds stuck in ``running`` (crashed worker) as ``runner_error``. Returns how many."""
-    cutoff = datetime.now(UTC) - timedelta(seconds=limits.timeout_s) - STALE_GRACE
+def recover_stale(session: Session) -> int:
+    """Give up builds whose workers died repeatedly. Others are claimed again. Returns how many."""
     result = session.execute(
         update(Build)
-        .where(Build.status == "running", Build.started_at < cutoff)
+        .where(leases.expired(Build), Build.attempts >= MAX_BUILD_ATTEMPTS)
         .values(
             status="runner_error",
             finished_at=func.now(),
+            lease_token=None,
+            lease_expires_at=None,
             report={"image": "", "duration_ms": 0, "exit_code": None, "reason": "the worker stopped responding"},
         )
         .returning(Build.id)
+        .execution_options(synchronize_session=False)
     ).all()
     session.commit()
     return len(result)
 
 
-def claim_next(session: Session, worker: str) -> Build | None:
-    """Atomically take the oldest queued build (safe with several workers: ``SKIP LOCKED``)."""
-    build = session.scalar(
-        select(Build)
-        .where(Build.status == "queued")
+def claim_next(session: Session, worker: str) -> leases.Claim | None:
+    """Take the oldest build that is queued, or whose worker died and that has attempts left."""
+    token = uuid.uuid4()
+    waiting = (Build.status == "queued") | (leases.expired(Build) & (Build.attempts < MAX_BUILD_ATTEMPTS))
+    candidate = (
+        select(Build.id)
+        .where(waiting)
         .order_by(Build.created_at, Build.id)
         .limit(1)
         .with_for_update(skip_locked=True)
+        .scalar_subquery()
     )
-    if build is None:
-        session.commit()
-        return None
-    build.status = "running"
-    build.started_at = datetime.now(UTC)
-    build.worker = worker[:128]
+    claimed = session.execute(
+        update(Build)
+        .where(Build.id == candidate)
+        .values(**leases.claim_values(Build, token, worker))
+        .returning(Build.id)
+        .execution_options(synchronize_session=False)
+    ).scalar()
     session.commit()
-    return build
+    return leases.Claim(claimed, token) if claimed is not None else None
 
 
 def process_one(
@@ -172,26 +191,34 @@ def process_one(
     builder: Builder = _default_builder,
     worker: str | None = None,
 ) -> uuid.UUID | None:
-    """Claim one queued build, run it in the isolated runner and store the report."""
+    """Claim one build, run it in the isolated runner and store the report if the claim still holds."""
     session = db.new_session()
     try:
-        recover_stale(session, limits)
-        build = claim_next(session, worker or socket.gethostname())
-        if build is None:
+        recover_stale(session)
+        claim = claim_next(session, worker or socket.gethostname())
+        if claim is None:
             return None
+        build = session.get(Build, claim.id)
+        assert build is not None
         principal = Principal(tenant_id=build.tenant_id, user_id=build.requested_by)
         try:
             number, generated = code.project_at(session, principal, build.project_id, build.spec_revision)
             project = service.find_project(session, principal, build.project_id)
             filename, data = code.archive_bytes(project.name, number, generated)
             session.commit()  # release the connection: the build can run for minutes
-            with tempfile.TemporaryDirectory(prefix="workspace-build-") as tmp:
+            with (
+                leases.heartbeat(db, Build, claim, max_s=limits.timeout_s + 60),
+                tempfile.TemporaryDirectory(prefix="workspace-build-") as tmp,
+            ):
                 archive = Path(tmp) / filename
                 archive.write_bytes(data)
                 report = builder(archive, Path(tmp) / "dist", toolchain(), image, limits)
             result: dict[str, Any] = json_report(report)
-            status = report.status
-        except Exception as exc:  # any failure must end the build; it must never stay "running"
+            status: str = report.status
+        except SQLAlchemyError:
+            raise  # not the build's fault: the lease expires and the build is tried again
+        except Exception as exc:  # any other failure must end the build; it must never stay "running"
+            log.exception("build failed in the worker", extra={"build_id": str(claim.id)})
             result = {
                 "image": image,
                 "duration_ms": 0,
@@ -199,9 +226,14 @@ def process_one(
                 "reason": f"worker error: {type(exc).__name__}",
             }
             status = "runner_error"
+        if not leases.still_held(session, Build, claim):
+            session.rollback()
+            log.warning("lease lost, build result discarded", extra={"build_id": str(claim.id)})
+            return claim.id
         build.status = status
         build.report = result
         build.finished_at = datetime.now(UTC)
+        build.lease_token = build.lease_expires_at = None
         service.audit(session, principal, build.project_id, "build.finished", build_id=str(build.id), status=status)
         session.commit()
         return build.id

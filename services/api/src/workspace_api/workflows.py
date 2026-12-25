@@ -320,6 +320,7 @@ def start_workflow(
     runtime: ModelRuntime | None,
     registry: SkillRegistry,
 ) -> tuple[WorkflowOut, bool, list[uuid.UUID]]:
+    runs.fail_abandoned(session, registry, WorkflowRun.tenant_id == principal.tenant_id)
     project = service.find_project(session, principal, project_id, lock=True)
     definition = _definition(body.definition_id)
     fingerprint = None
@@ -424,8 +425,8 @@ def resume_workflow(
     registry: SkillRegistry,
 ) -> tuple[WorkflowOut, list[uuid.UUID]]:
     project = service.find_project(session, principal, project_id)
-    wf = _lock(session, workflow_id, principal.tenant_id, project_id)
-    _reconcile(session, wf, registry)
+    # Reconcile first: it locks the run before the workflow, like every other path does.
+    get_workflow(session, principal, project_id, workflow_id, registry)
     wf = _lock(session, workflow_id, principal.tenant_id, project_id)
     definition = _definition(wf.definition_id, wf.definition_version)
     before = _state(wf)
