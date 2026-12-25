@@ -6689,6 +6689,66 @@
         "title": "UpgradeResult",
         "type": "object"
       },
+      "UsageDay": {
+        "additionalProperties": false,
+        "properties": {
+          "cost_usd": {
+            "description": "Estimated from the configured prices; 0 when none are configured.",
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "day": {
+            "format": "date",
+            "title": "Day",
+            "type": "string"
+          },
+          "runs": {
+            "title": "Runs",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "day",
+          "runs",
+          "tokens",
+          "cost_usd"
+        ],
+        "title": "UsageDay",
+        "type": "object"
+      },
+      "UsageOut": {
+        "additionalProperties": false,
+        "properties": {
+          "daily_token_limit": {
+            "description": "0 means no limit.",
+            "title": "Daily Token Limit",
+            "type": "integer"
+          },
+          "days": {
+            "description": "The last 30 days with any AI run, newest first (UTC).",
+            "items": {
+              "$ref": "#/components/schemas/UsageDay"
+            },
+            "title": "Days",
+            "type": "array"
+          },
+          "used_today": {
+            "title": "Used Today",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "daily_token_limit",
+          "used_today",
+          "days"
+        ],
+        "title": "UsageOut",
+        "type": "object"
+      },
       "UserJourney": {
         "additionalProperties": false,
         "properties": {
@@ -9823,6 +9883,154 @@
           }
         ],
         "summary": "Replace the organization's policy set (org-admin role, If-Match: \"vN\")",
+        "tags": [
+          "organization"
+        ]
+      }
+    },
+    "/api/v1/org/usage": {
+      "get": {
+        "operationId": "get_org_usage_api_v1_org_usage_get",
+        "parameters": [
+          {
+            "description": "Development only: tenant identifier.",
+            "in": "header",
+            "name": "x-dev-tenant",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Development only: tenant identifier.",
+              "title": "X-Dev-Tenant"
+            }
+          },
+          {
+            "description": "Development only: user identifier.",
+            "in": "header",
+            "name": "x-dev-user",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Development only: user identifier.",
+              "title": "X-Dev-User"
+            }
+          },
+          {
+            "description": "Development only: comma-separated roles, e.g. 'org-admin'.",
+            "in": "header",
+            "name": "x-dev-roles",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Development only: comma-separated roles, e.g. 'org-admin'.",
+              "title": "X-Dev-Roles"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageOut"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Not Found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              },
+              "application/problem+json": {}
+            },
+            "description": "Unprocessable Entity"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "The organization's AI usage",
         "tags": [
           "organization"
         ]

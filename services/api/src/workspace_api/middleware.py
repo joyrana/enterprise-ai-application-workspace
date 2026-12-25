@@ -11,6 +11,8 @@ from typing import Any
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from .metrics import REQUEST_SECONDS, REQUESTS
+
 log = logging.getLogger("workspace_api.access")
 
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -122,6 +124,12 @@ class RequestContextMiddleware:
 
     @staticmethod
     def _log(scope: Scope, status: int, start: float, request_id: str) -> None:
+        # The route template, not the path: ids in labels would grow without bound.
+        route = getattr(scope.get("route"), "path", "unmatched")
+        method = str(scope.get("method"))
+        if route not in ("/healthz", "/readyz"):
+            REQUESTS.labels(method, route, str(status)).inc()
+            REQUEST_SECONDS.labels(method, route).observe(time.perf_counter() - start)
         # Never log bodies, query strings or headers: they may contain spec content or identity data.
         fields: dict[str, Any] = {
             "request_id": request_id,

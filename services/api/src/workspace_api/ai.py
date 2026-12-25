@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from model_gateway import Capabilities, CircuitBreaker, GuardedProvider, ModelProvider, ModelSettings, Prices
 
 from .config import resolve_secrets
+from .telemetry import ObservedProvider
 
 
 @dataclass(frozen=True)
@@ -32,7 +33,8 @@ class ModelRuntime:
     def provider(self) -> ModelProvider:
         """A provider for one run, guarded by the shared circuit breaker when there is one."""
         inner = self.factory()
-        return GuardedProvider(inner, self.breaker) if self.breaker is not None else inner
+        guarded = GuardedProvider(inner, self.breaker) if self.breaker is not None else inner
+        return ObservedProvider(guarded, self.breaker)
 
     @classmethod
     def from_settings(cls, settings: ModelSettings) -> ModelRuntime:

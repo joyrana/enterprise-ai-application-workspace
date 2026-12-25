@@ -22,6 +22,13 @@ capabilities: { drop: ["ALL"] }
 - { name: LOG_LEVEL, value: {{ .Values.logLevel | quote }} }
 - name: DATABASE_URL
   valueFrom: { secretKeyRef: { name: {{ .Values.existingSecret | quote }}, key: DATABASE_URL } }
+- { name: TENANT_DAILY_TOKEN_LIMIT, value: {{ .Values.limits.dailyTokens | int64 | quote }} }
+{{- if .Values.metrics.enabled }}
+- { name: METRICS_PORT, value: {{ .Values.metrics.port | quote }} }
+{{- end }}
+{{- with .Values.otlpEndpoint }}
+- { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: {{ . | quote }} }
+{{- end }}
 {{- with .Values.extraEnv }}
 {{ toYaml . }}
 {{- end }}

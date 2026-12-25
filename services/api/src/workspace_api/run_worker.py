@@ -27,6 +27,7 @@ from .ai import ModelRuntime
 from .config import RunExecution, Settings
 from .db import ALL_TENANTS, Database
 from .logs import configure_logging
+from .telemetry import configure_tracing, serve_metrics
 from .worker_loop import poll, stop_on_signals
 
 log = logging.getLogger("workspace_api.run_worker")
@@ -89,7 +90,14 @@ def main(argv: list[str] | None = None) -> int:
     policy = retention.RetentionPolicy.from_env()
     registry = default_registry()
     # Each running slot uses a connection only while claiming, renewing or storing a result.
-    db = Database(settings.database_url, run_execution=RunExecution.WORKER, pool_size=args.concurrency + 2)
+    db = Database(
+        settings.database_url,
+        run_execution=RunExecution.WORKER,
+        daily_token_limit=settings.daily_token_limit,
+        pool_size=args.concurrency + 2,
+    )
+    configure_tracing("workspace-run-worker")
+    serve_metrics()
     worker = f"{socket.gethostname()}:{os.getpid()}"
     try:
         if args.once:

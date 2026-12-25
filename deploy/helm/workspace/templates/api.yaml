@@ -36,11 +36,17 @@ spec:
         - name: api
           image: {{ .Values.image.api }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          ports: [{ name: http, containerPort: 8000 }]
+          ports:
+            - { name: http, containerPort: 8000 }
+            {{- if .Values.metrics.enabled }}
+            - { name: metrics, containerPort: {{ .Values.metrics.port }} }
+            {{- end }}
           env:
             {{- include "workspace.env" . | nindent 12 }}
             {{- include "workspace.modelEnv" . | nindent 12 }}
             - { name: AUTH_MODE, value: oidc }
+            - { name: OTEL_SERVICE_NAME, value: workspace-api }
+            - { name: RATE_LIMIT_PER_MINUTE, value: {{ .Values.limits.requestsPerMinute | quote }} }
             - { name: OIDC_ISSUER, value: {{ .Values.oidc.issuer | quote }} }
             - { name: OIDC_AUDIENCE, value: {{ .Values.oidc.audience | quote }} }
             - { name: OIDC_WEB_CLIENT_ID, value: {{ .Values.oidc.webClientId | quote }} }

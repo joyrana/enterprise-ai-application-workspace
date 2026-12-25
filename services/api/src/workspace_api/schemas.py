@@ -7,7 +7,7 @@ document (and the generated TypeScript client) carry the full spec schema.
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -613,3 +613,16 @@ class DeletedProject(ApiModel):
 
 class DeletedProjectList(ApiModel):
     items: list[DeletedProject]
+
+
+class UsageDay(ApiModel):
+    day: date
+    runs: int
+    tokens: int
+    cost_usd: float = Field(description="Estimated from the configured prices; 0 when none are configured.")
+
+
+class UsageOut(ApiModel):
+    daily_token_limit: int = Field(description="0 means no limit.")
+    used_today: int
+    days: list[UsageDay] = Field(description="The last 30 days with any AI run, newest first (UTC).")

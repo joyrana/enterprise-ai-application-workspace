@@ -23,6 +23,7 @@ from . import builds
 from .config import Environment, Settings
 from .db import Database
 from .logs import configure_logging
+from .telemetry import serve_metrics
 from .worker_loop import poll, stop_on_signals
 
 log = logging.getLogger("workspace_api.build_worker")
@@ -46,6 +47,7 @@ def main(argv: list[str] | None = None) -> int:
     limits = SandboxLimits(timeout_s=args.timeout, runtime=args.runtime)
     if settings.environment is Environment.PRODUCTION and not args.runtime:
         log.warning("builds share the host kernel; set BUILD_RUNNER_RUNTIME=runsc to isolate them with gVisor")
+    serve_metrics()
     worker = f"{socket.gethostname()}:{os.getpid()}"
 
     def step() -> bool:

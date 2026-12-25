@@ -16,7 +16,22 @@ from appspec import ApplicationSpec, json_schema
 from design_system import DesignSystemContract
 from skill_sdk import SkillRegistry
 
-from . import access, access_admin, builds, code, deletion, impact, org, runs, service, themes, ui, upgrade, workflows
+from . import (
+    access,
+    access_admin,
+    builds,
+    code,
+    deletion,
+    impact,
+    org,
+    runs,
+    service,
+    themes,
+    ui,
+    upgrade,
+    usage,
+    workflows,
+)
 from .access import Role
 from .ai import ModelRuntime
 from .auth import CurrentPrincipal, Principal
@@ -65,6 +80,8 @@ from .schemas import (
     SpecValidationResult,
     UiPreview,
     UpgradeResult,
+    UsageDay,
+    UsageOut,
     WorkflowCreate,
     WorkflowDefinitionList,
     WorkflowOut,
@@ -946,3 +963,15 @@ def list_org_audit(
     principal: CurrentPrincipal, session: DbSession, limit: Limit = 50, cursor: Cursor = None
 ) -> AuditPage:
     return service.list_org_audit(session, principal, limit, cursor)
+
+
+@api.get("/org/usage", response_model=UsageOut, tags=["organization"], summary="The organization's AI usage")
+def get_org_usage(principal: CurrentPrincipal, session: DbSession) -> UsageOut:
+    return UsageOut(
+        daily_token_limit=usage.daily_limit(session),
+        used_today=usage.used_today(session, principal.tenant_id),
+        days=[
+            UsageDay(day=d.day, runs=d.runs, tokens=d.tokens, cost_usd=float(d.cost_usd))
+            for d in usage.history(session, principal)
+        ],
+    )

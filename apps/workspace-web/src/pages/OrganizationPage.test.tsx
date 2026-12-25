@@ -8,6 +8,11 @@ const POLICIES = "/api/v1/org/policies";
 const THEMES = "/api/v1/org/design-systems";
 const EMPTY = { version: 0, policy: { policy_version: "1", rules: [] }, updated_by: null, updated_at: null };
 const ACCESS = { version: 0, access: { default_project_role: "viewer", require_second_approver: false } };
+const USAGE = {
+  daily_token_limit: 5000000,
+  used_today: 1200,
+  days: [{ day: "2026-12-24", runs: 2, tokens: 1200, cost_usd: 0 }],
+};
 const DELETED = "/api/v1/org/deleted-projects";
 const NO_THEMES = { version: 0, themes: { items: [] } };
 
@@ -16,6 +21,7 @@ describe("OrganizationPage", () => {
     const rules = [{ id: "small-forms", kind: "max-form-fields", max: 20, severity: "error" }];
     const { calls } = mockFetch([
       { method: "GET", path: "/api/v1/org/access", body: ACCESS },
+      { method: "GET", path: "/api/v1/org/usage", body: USAGE },
       { method: "GET", path: DELETED, body: { items: [] } },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
@@ -41,6 +47,7 @@ describe("OrganizationPage", () => {
   it("shows why a save was refused", async () => {
     mockFetch([
       { method: "GET", path: "/api/v1/org/access", body: ACCESS },
+      { method: "GET", path: "/api/v1/org/usage", body: USAGE },
       { method: "GET", path: DELETED, body: { items: [] } },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
@@ -63,6 +70,7 @@ describe("OrganizationPage", () => {
     const theme = { id: "acme", name: "Acme", base: "fluent2", brand_color: "#9ec5ff" };
     mockFetch([
       { method: "GET", path: "/api/v1/org/access", body: ACCESS },
+      { method: "GET", path: "/api/v1/org/usage", body: USAGE },
       { method: "GET", path: DELETED, body: { items: [] } },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
@@ -86,6 +94,7 @@ describe("OrganizationPage", () => {
     const gone = { id: "p-1", name: "Old app", deleted_at: "2026-12-24T10:00:00Z", deleted_by: "alice" };
     const { calls } = mockFetch([
       { method: "GET", path: "/api/v1/org/access", body: ACCESS },
+      { method: "GET", path: "/api/v1/org/usage", body: USAGE },
       { method: "GET", path: POLICIES, body: EMPTY },
       { method: "GET", path: THEMES, body: NO_THEMES },
       { method: "GET", path: DELETED, body: { items: [gone] } },
@@ -93,6 +102,7 @@ describe("OrganizationPage", () => {
       { method: "GET", path: DELETED, body: { items: [] } },
     ]);
     renderAt("/organization");
+    expect(await screen.findByText(/1,200 tokens today of 5,000,000/)).toBeInTheDocument();
     await userEvent.click(await screen.findByRole("button", { name: "Restore Old app" }));
     expect(await screen.findByText("None that can still be restored.")).toBeInTheDocument();
     expect(calls.some((c) => c.method === "POST")).toBe(true);

@@ -17,16 +17,19 @@ rule in PostgreSQL, so a forgotten filter returns nothing instead of another ten
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
+from decimal import Decimal
 from typing import Any
 
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    Date,
     DateTime,
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -211,6 +214,8 @@ class WorkflowRun(Base):
         UUID(as_uuid=True), ForeignKey("workflows.id", ondelete="CASCADE")
     )
     workflow_step: Mapped[int | None] = mapped_column(Integer)
+    #: W3C traceparent of the request that queued the run, so its execution joins that trace.
+    trace_parent: Mapped[str | None] = mapped_column(String(64))
     #: Which worker holds the run, until when, and how many times it was started (ADR-0020).
     worker: Mapped[str | None] = mapped_column(String(128))
     attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
@@ -282,7 +287,7 @@ class OrgSettings(Base):
 
 
 #: The newest migration this code was written for (tested against the migration history).
-SCHEMA_REVISION = "0011_data_protection"
+SCHEMA_REVISION = "0012_usage"
 
 #: Matches every tenant's rows. Only for workers, retention and verification.
 ALL_TENANTS = "*"
@@ -294,15 +299,33 @@ def _set_tenant(session: Session, _: object, connection: Connection) -> None:
     connection.execute(text("SELECT set_config('app.tenant_id', :tenant, true)"), {"tenant": tenant})
 
 
+class UsageDaily(Base):
+    """What a tenant's AI runs used on one day (UTC)."""
+
+    __tablename__ = "usage_daily"
+
+    tenant_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    runs: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default=text("0"))
+    tokens: Mapped[int] = mapped_column(BigInteger, nullable=False, default=0, server_default=text("0"))
+    cost_usd: Mapped[Decimal] = mapped_column(Numeric(14, 6), nullable=False, default=0, server_default=text("0"))
+
+
 class Database:
     """Owns the engine and session factory for one application instance."""
 
     def __init__(
-        self, url: str, *, run_execution: RunExecution = RunExecution.INLINE, pool_size: int = 5, max_overflow: int = 5
+        self,
+        url: str,
+        *,
+        run_execution: RunExecution = RunExecution.INLINE,
+        daily_token_limit: int = 0,
+        pool_size: int = 5,
+        max_overflow: int = 5,
     ) -> None:
         self.engine: Engine = create_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow)
         # Recovery differs by mode: only a deployment with workers may leave work queued.
-        self._info = {"run_execution": run_execution}
+        self._info = {"run_execution": run_execution, "daily_token_limit": daily_token_limit}
         self._sessions = sessionmaker(bind=self.engine, expire_on_commit=False)
         event.listen(self._sessions, "after_begin", _set_tenant)
 

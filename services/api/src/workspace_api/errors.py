@@ -15,6 +15,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .metrics import REFUSED
+
 log = logging.getLogger("workspace_api.errors")
 
 PROBLEM_JSON = "application/problem+json"
@@ -41,11 +43,19 @@ class AppError(Exception):
     code = "bad-request"
     title = "Bad request"
 
-    def __init__(self, detail: str | None = None, *, errors: list[FieldError] | None = None, **extensions: Any) -> None:
+    def __init__(
+        self,
+        detail: str | None = None,
+        *,
+        errors: list[FieldError] | None = None,
+        retry_after_s: int | None = None,
+        **extensions: Any,
+    ) -> None:
         super().__init__(detail or self.title)
         self.detail = detail
         self.errors = errors or []
         self.extensions = extensions
+        self.retry_after_s = retry_after_s
 
 
 class Unauthenticated(AppError):
@@ -90,6 +100,14 @@ class ModelNotConfigured(AppError):
 
 class TooManyRuns(AppError):
     status, code, title = 429, "too-many-active-runs", "Too many AI runs are already in progress"
+
+
+class RateLimited(AppError):
+    status, code, title = 429, "rate-limited", "Too many requests"
+
+
+class TokenLimitReached(AppError):
+    status, code, title = 429, "token-limit-reached", "The daily AI limit is used up"
 
 
 class TooManyBuilds(AppError):
@@ -147,6 +165,8 @@ def _loc_to_path(loc: tuple[Any, ...] | list[Any]) -> str:
 def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def _app_error(request: Request, exc: AppError) -> JSONResponse:
+        if exc.status == 429:
+            REFUSED.labels(exc.code).inc()
         return problem_response(
             request,
             Problem(
@@ -157,6 +177,7 @@ def install_error_handlers(app: FastAPI) -> None:
                 errors=exc.errors,
                 extensions=exc.extensions,
             ),
+            headers={"Retry-After": str(exc.retry_after_s)} if exc.retry_after_s else None,
         )
 
     @app.exception_handler(RequestValidationError)

@@ -1,0 +1,65 @@
+# Prometheus alerting rules (ADR-0024). Tested in CI: deploy/monitoring/alerts.test.yaml.
+# Every alert links to its section in docs/operations/runbooks.md.
+groups:
+  - name: workspace-service-targets
+    rules:
+      # Target: 99.5 % of requests succeed over 30 days. This burns a month's budget in 2 days.
+      - alert: WorkspaceErrorsHigh
+        expr: |
+          sum(rate(workspace_http_requests_total{status=~"5.."}[10m]))
+            / sum(rate(workspace_http_requests_total[10m])) > 0.075
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of API requests fail"
+          runbook: docs/operations/runbooks.md#workspaceerrorshigh
+      # Target: 95 % of reads finish within 1 s.
+      - alert: WorkspaceReadsSlow
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(workspace_http_request_duration_seconds_bucket{method="GET"}[10m]))) > 1
+        for: 10m
+        labels: { severity: ticket }
+        annotations:
+          summary: "95th percentile of reads is {{ $value | humanizeDuration }}"
+          runbook: docs/operations/runbooks.md#workspacereadsslow
+  - name: workspace-dependencies
+    rules:
+      - alert: WorkspaceDown
+        expr: absent(workspace_database_up)
+        for: 3m
+        labels: { severity: page }
+        annotations:
+          summary: "No API process reports metrics"
+          runbook: docs/operations/runbooks.md#workspacedown
+      - alert: WorkspaceDatabaseUnreachable
+        expr: min(workspace_database_up) == 0
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "An API process cannot query the database"
+          runbook: docs/operations/runbooks.md#workspacedatabaseunreachable
+      - alert: WorkspaceModelOutage
+        expr: |
+          sum(rate(workspace_model_calls_total{outcome=~"provider_unavailable|timeout|rate_limited|auth|model_not_found"}[5m]))
+            / sum(rate(workspace_model_calls_total[5m])) > 0.5
+        for: 5m
+        labels: { severity: page }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of model calls fail"
+          runbook: docs/operations/runbooks.md#workspacemodeloutage
+  - name: workspace-queues
+    rules:
+      # Target: AI runs start within 60 s.
+      - alert: WorkspaceQueueStuck
+        expr: max by (queue) (workspace_queue_oldest_seconds) > 300
+        for: 2m
+        labels: { severity: page }
+        annotations:
+          summary: "The oldest item in {{ $labels.queue }} has waited {{ $value | humanizeDuration }}"
+          runbook: docs/operations/runbooks.md#workspacequeuestuck
+      - alert: WorkspaceWorkersLosingLeases
+        expr: sum by (kind) (increase(workspace_leases_lost_total[30m])) > 3
+        labels: { severity: ticket }
+        annotations:
+          summary: "Workers lost {{ $value | humanize }} {{ $labels.kind }} leases in 30 minutes"
+          runbook: docs/operations/runbooks.md#workspaceworkerslosingleases
