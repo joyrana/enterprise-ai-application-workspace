@@ -1,0 +1,94 @@
+# A single-host deployment: PostgreSQL, API, run worker and web app.
+#   cp deploy/.env.example deploy/.env      # fill it in
+#   docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
+# Put a TLS-terminating proxy in front of 127.0.0.1:8080. For isolated builds, run the build
+# worker on its own host (deploy/build-host).
+name: workspace
+
+x-app: &app
+  image: ${API_IMAGE:-workspace-api:local}
+  build: { context: .., dockerfile: deploy/docker/api.Dockerfile }
+  environment: &app-env
+    APP_ENV: production
+    DATABASE_URL: postgresql+psycopg://workspace:${APP_DB_PASSWORD:?set APP_DB_PASSWORD}@postgres:5432/workspace
+    LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    MODEL_PROFILE: ${MODEL_PROFILE:-}
+    MODEL_ID: ${MODEL_ID:-}
+    MODEL_BASE_URL: ${MODEL_BASE_URL:-}
+    MODEL_REMOTE: ${MODEL_REMOTE:-true}
+    MODEL_API_KEY: ${MODEL_API_KEY:-}
+    HF_TOKEN: ${HF_TOKEN:-}
+    DELETED_PROJECT_DAYS: ${DELETED_PROJECT_DAYS:-30}
+    RETENTION_PROMPT_DAYS: ${RETENTION_PROMPT_DAYS:-}
+    RETENTION_AUDIT_DAYS: ${RETENTION_AUDIT_DAYS:-}
+  read_only: true
+  tmpfs: ["/tmp"]
+  cap_drop: ["ALL"]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  postgres:
+    image: postgres:16-alpine@sha256:e7642ac3e515e24afb33f63eb6a21f3326e4c0ae6110129f5ef206ee48502c93
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD}
+    volumes:
+      - postgres:/var/lib/postgresql/data
+      - ./docker/init-database.sh:/docker-entrypoint-initdb.d/10-workspace.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d workspace"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  migrate:
+    <<: *app
+    command: ["alembic", "upgrade", "head"]
+    depends_on: { postgres: { condition: service_healthy } }
+    restart: "no"
+
+  api:
+    <<: *app
+    environment:
+      <<: *app-env
+      AUTH_MODE: oidc
+      OIDC_ISSUER: ${OIDC_ISSUER:?set OIDC_ISSUER}
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:?set OIDC_AUDIENCE}
+      OIDC_WEB_CLIENT_ID: ${OIDC_WEB_CLIENT_ID:?set OIDC_WEB_CLIENT_ID}
+      OIDC_WEB_SCOPE: ${OIDC_WEB_SCOPE:-openid profile}
+      OIDC_TENANT_CLAIM: ${OIDC_TENANT_CLAIM:-tenant}
+      OIDC_USER_CLAIM: ${OIDC_USER_CLAIM:-sub}
+      OIDC_ROLES_CLAIM: ${OIDC_ROLES_CLAIM:-roles}
+      OIDC_ROLE_MAP: ${OIDC_ROLE_MAP:-org-admin=org-admin}
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/readyz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    restart: unless-stopped
+
+  run-worker:
+    <<: *app
+    command: ["python", "-m", "workspace_api.run_worker"]
+    depends_on: { migrate: { condition: service_completed_successfully } }
+    stop_grace_period: 5m
+    restart: unless-stopped
+    # Without a model there is nothing to execute; start it with: --profile ai
+    profiles: ["ai"]
+
+  web:
+    image: ${WEB_IMAGE:-workspace-web:local}
+    build: { context: .., dockerfile: deploy/docker/web.Dockerfile }
+    environment:
+      API_UPSTREAM: http://api:8000
+      CSP_IDENTITY: ${CSP_IDENTITY:?set CSP_IDENTITY to the origin of your identity provider}
+    ports: ["127.0.0.1:${WEB_PORT:-8080}:8080"]
+    depends_on: { api: { condition: service_healthy } }
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  postgres:

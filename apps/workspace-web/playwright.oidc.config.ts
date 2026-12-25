@@ -38,7 +38,7 @@ export default defineConfig({
       command: "npx vite preview --host 127.0.0.1 --port 4174 --strictPort",
       url: "http://127.0.0.1:4174",
       reuseExistingServer: false,
-      env: { API_PROXY_TARGET: "http://127.0.0.1:8001" },
+      env: { API_PROXY_TARGET: "http://127.0.0.1:8001", CSP_IDENTITY: "http://127.0.0.1:9200" },
     },
   ],
 });

@@ -44,6 +44,8 @@ class SandboxLimits:
     max_output_bytes: int = 32 * 1024 * 1024
     max_log_bytes: int = 4 * 1024 * 1024
     kill_grace_s: float = 10.0
+    #: Container runtime, for example gVisor's "runsc". Empty means the engine's default.
+    runtime: str = ""
 
 
 @dataclass
@@ -75,6 +77,7 @@ def docker_argv(image: str, source: Path, limits: SandboxLimits, name: str, dock
         docker,
         "run",
         "--rm",
+        *(["--runtime", limits.runtime] if limits.runtime else []),
         "--name",
         name,
         "--network",

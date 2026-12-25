@@ -7,13 +7,18 @@ from alembic import command
 from alembic.autogenerate import compare_metadata
 from alembic.config import Config
 from alembic.migration import MigrationContext
+from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect
 
-from workspace_api.db import Base
+from workspace_api.db import SCHEMA_REVISION, Base
 
 pytestmark = pytest.mark.db
 
 TABLES = {"projects", "spec_revisions", "audit_events"}
+
+
+def test_the_code_names_the_newest_migration(make_alembic_config: Callable[[str], Config]) -> None:
+    assert ScriptDirectory.from_config(make_alembic_config("unused")).get_current_head() == SCHEMA_REVISION
 
 
 def _tables(url: str) -> set[str]:

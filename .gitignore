@@ -29,3 +29,5 @@ apps/workspace-web/src/api/schema.check.d.ts
 .DS_Store
 playwright-report/
 test-results/
+
+deploy/.env

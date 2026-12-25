@@ -353,6 +353,30 @@ jobs:
           path: reports/benchmark/
           retention-days: 30
 
+  deployment:
+    name: Deployment (images, Compose, Helm rolling upgrade)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the images
+        run: |
+          set -euo pipefail
+          $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "api image" docker build -f deploy/docker/api.Dockerfile -t workspace-api:local .
+          $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "web image" docker build -f deploy/docker/web.Dockerfile -t workspace-web:local .
+      - name: Start the production Compose file and check it from outside
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "compose" scripts/ci/compose_smoke.sh
+      - name: Lint the Helm chart
+        run: |
+          set -euo pipefail
+          values="--set existingSecret=s --set oidc.issuer=https://login.example.com --set oidc.webClientId=w"
+          $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "helm lint" helm lint --strict deploy/helm/workspace $values
+          helm template ws deploy/helm/workspace $values --set model.profile=ollama --set model.id=m --set ingress.enabled=true --set ingress.host=h.example.com > /dev/null
+      - name: Install on a cluster and upgrade under traffic
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "helm upgrade" scripts/ci/helm_rolling_upgrade.sh
+
   secrets:
     name: Secret scan
     runs-on: ubuntu-24.04

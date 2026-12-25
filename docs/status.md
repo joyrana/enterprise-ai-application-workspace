@@ -5,6 +5,17 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 5: Deployment (ADR-0023)
+
+- Images for the API/worker and the web app; a Compose file and a Helm chart
+  ([how to deploy](operations/deploy.md)).
+- Migrations run first and under a lock. `/readyz` checks the schema version.
+- Content-Security-Policy without inline scripts, also applied in the browser tests.
+- API docs off in production; secrets can be mounted as files.
+- Build containers can use gVisor (`BUILD_RUNNER_RUNTIME=runsc`).
+- Evidence: the CI job "Deployment" starts the Compose file, checks it from outside, and upgrades
+  the Helm release on a cluster under constant traffic without a failed request.
+
 ### Phase 4: Data protection (ADR-0022)
 
 - PostgreSQL row-level security on every table. The whole API test suite runs as an ordinary

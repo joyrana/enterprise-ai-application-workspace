@@ -7,9 +7,11 @@ never logged: ``Settings.__repr__`` redacts them.
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -40,6 +42,26 @@ class ConfigError(RuntimeError):
     pass
 
 
+#: Settings that may be given as a file instead, the way Docker and Kubernetes mount secrets.
+SECRET_SETTINGS = ("DATABASE_URL", "MODEL_API_KEY", "HF_TOKEN")
+
+
+def resolve_secrets(env: Mapping[str, str]) -> dict[str, str]:
+    """Replace ``NAME_FILE=/path`` with ``NAME=<contents of the file>``."""
+    source = dict(env)
+    for name in SECRET_SETTINGS:
+        path = source.pop(f"{name}_FILE", "").strip()
+        if not path:
+            continue
+        if source.get(name):
+            raise ConfigError(f"set {name} or {name}_FILE, not both")
+        try:
+            source[name] = Path(path).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise ConfigError(f"{name}_FILE cannot be read: {exc.strerror}") from None
+    return source
+
+
 def _redact_url(url: str) -> str:
     if "@" not in url or "://" not in url:
         return url
@@ -60,6 +82,8 @@ class Settings:
     log_level: str = "INFO"
     run_execution: RunExecution = RunExecution.INLINE
     oidc: OidcSettings | None = None
+    #: Interactive API docs and the OpenAPI document. Off in production unless asked for.
+    api_docs: bool = True
 
     def __post_init__(self) -> None:
         if not self.database_url.startswith("postgresql"):
@@ -90,7 +114,7 @@ class Settings:
     def from_env(cls, env: dict[str, str] | None = None, *, serves_requests: bool = True) -> Settings:
         """Read the environment. ``APP_ENV`` and, for the API, ``AUTH_MODE`` have no default:
         a forgotten variable must stop the process, not silently switch protection off."""
-        source = dict(os.environ if env is None else env)
+        source = resolve_secrets(os.environ if env is None else env)
         url = source.get("DATABASE_URL")
         if not url:
             raise ConfigError("DATABASE_URL is required (see .env.example)")
@@ -117,6 +141,7 @@ class Settings:
             log_level=source.get("LOG_LEVEL", "INFO").upper(),
             run_execution=run_execution,
             oidc=oidc,
+            api_docs=(source.get("API_DOCS") or str(environment is not Environment.PRODUCTION)).lower() == "true",
         )
 
 

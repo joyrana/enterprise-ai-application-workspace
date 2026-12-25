@@ -1,0 +1,11 @@
+**
+!pyproject.toml
+!uv.lock
+!packages
+!skills
+!evals
+!services
+**/tests
+**/__pycache__
+**/.venv
+services/build-runner/container

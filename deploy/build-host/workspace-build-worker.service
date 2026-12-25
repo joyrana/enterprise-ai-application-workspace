@@ -1,0 +1,26 @@
+# systemd unit for the isolated build worker (ADR-0015, ADR-0023).
+# Run it on a host of its own: it controls the container runtime, and builds contain other
+# people's generated code. Install gVisor and register it as the `runsc` runtime first.
+[Unit]
+Description=Workspace build worker
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+User=workspace-build
+SupplementaryGroups=docker
+# DATABASE_URL, APP_ENV=production, BUILD_RUNNER_IMAGE, BUILD_RUNNER_RUNTIME=runsc
+EnvironmentFile=/etc/workspace/build-worker.env
+ExecStart=/opt/workspace/bin/python -m workspace_api.build_worker
+Restart=always
+RestartSec=5
+# Let the current build finish (the longest allowed build is 840 s).
+TimeoutStopSec=900
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=false
+ReadWritePaths=/tmp
+
+[Install]
+WantedBy=multi-user.target

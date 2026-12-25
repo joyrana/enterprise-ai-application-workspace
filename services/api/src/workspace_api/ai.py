@@ -7,10 +7,13 @@ failing obscurely; nothing ever pretends a model ran.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from model_gateway import Capabilities, CircuitBreaker, GuardedProvider, ModelProvider, ModelSettings, Prices
+
+from .config import resolve_secrets
 
 
 @dataclass(frozen=True)
@@ -47,5 +50,5 @@ class ModelRuntime:
 
     @classmethod
     def from_env(cls) -> ModelRuntime | None:
-        settings = ModelSettings.from_env()
+        settings = ModelSettings.from_env(resolve_secrets(os.environ))
         return cls.from_settings(settings) if settings else None
