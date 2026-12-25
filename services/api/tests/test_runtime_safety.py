@@ -20,6 +20,7 @@ from model_gateway import Capabilities, FakeProvider
 from workspace_api import runs
 from workspace_api.ai import ModelRuntime
 from workspace_api.auth import Principal
+from workspace_api.db import ALL_TENANTS
 from workspace_api.logs import JsonFormatter
 from workspace_api.schemas import RunCreate
 from workspace_skills import default_registry
@@ -60,7 +61,7 @@ def test_slow_model_calls_hold_no_database_connections(
     for index in range(20):
         tenant = f"tenant-{index}"
         project = make_project(headers={"X-Dev-Tenant": tenant, "X-Dev-User": "u"})
-        with db.new_session() as session:
+        with db.new_session(ALL_TENANTS) as session:
             run, _ = runs.create_run(
                 session,
                 Principal(tenant, "u"),

@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import ColumnElement, and_, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -163,7 +163,9 @@ def _project(
     lock: bool = False,
 ) -> Project:
     """The project, if the caller has at least the role ``need`` in it (viewer by default)."""
-    stmt = select(Project).where(Project.id == project_id, Project.tenant_id == principal.tenant_id)
+    stmt = select(Project).where(
+        Project.id == project_id, Project.tenant_id == principal.tenant_id, Project.deleted_at.is_(None)
+    )
     if lock:
         # NO KEY UPDATE still serializes writers of the project, but does not block other
         # transactions from adding rows that reference it (audit events, runs, builds).
@@ -265,12 +267,14 @@ def _by_idempotency_key(session: Session, principal: Principal, key: str) -> Pro
 def _replay(session: Session, principal: Principal, existing: Project, fingerprint: str) -> CreateResult:
     if existing.idempotency_fingerprint != fingerprint:
         raise IdempotencyConflict("This Idempotency-Key was already used with a different request body.")
+    if existing.deleted_at is not None:
+        raise IdempotencyConflict("This Idempotency-Key created a project that has been deleted.")
     role = access.require(access.role_in(session, principal, existing.id), Role.VIEWER, existing.id)
     return CreateResult(_project_out(existing, role), created=False)
 
 
 def list_projects(session: Session, principal: Principal, limit: int, cursor: str | None) -> ProjectPage:
-    stmt = select(Project).where(Project.tenant_id == principal.tenant_id)
+    stmt = select(Project).where(Project.tenant_id == principal.tenant_id, Project.deleted_at.is_(None))
     if not access.sees_all_projects(session, principal):
         mine = select(ProjectMember.project_id).where(
             ProjectMember.tenant_id == principal.tenant_id, ProjectMember.user_id == principal.user_id
@@ -488,7 +492,19 @@ def list_audit(
     session: Session, principal: Principal, project_id: uuid.UUID, limit: int, cursor: str | None
 ) -> AuditPage:
     project = _project(session, principal, project_id)
-    stmt = select(AuditEvent).where(AuditEvent.tenant_id == principal.tenant_id, AuditEvent.project_id == project.id)
+    return _audit_page(session, principal, limit, cursor, AuditEvent.project_id == project.id)
+
+
+def list_org_audit(session: Session, principal: Principal, limit: int, cursor: str | None) -> AuditPage:
+    if not principal.has_role("org-admin"):
+        raise Forbidden("Only organization admins (role 'org-admin') can read the whole audit trail.")
+    return _audit_page(session, principal, limit, cursor)
+
+
+def _audit_page(
+    session: Session, principal: Principal, limit: int, cursor: str | None, *conditions: ColumnElement[bool]
+) -> AuditPage:
+    stmt = select(AuditEvent).where(AuditEvent.tenant_id == principal.tenant_id, *conditions)
     if cursor:
         before = _cursor_position(cursor)
         stmt = stmt.where(AuditEvent.id < before)
@@ -496,7 +512,14 @@ def list_audit(
     next_cursor = _encode_cursor({"before": rows[limit - 1].id}) if len(rows) > limit else None
     return AuditPage(
         items=[
-            AuditEventOut(id=e.id, actor=e.actor, action=e.action, occurred_at=e.occurred_at, details=e.details)
+            AuditEventOut(
+                id=e.id,
+                project_id=e.project_id,
+                actor=e.actor,
+                action=e.action,
+                occurred_at=e.occurred_at,
+                details=e.details,
+            )
             for e in rows[:limit]
         ],
         next_cursor=next_cursor,

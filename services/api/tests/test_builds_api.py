@@ -14,7 +14,7 @@ from sqlalchemy import update
 
 from build_runner import BuildReport, SandboxLimits, StepResult, unpack
 from workspace_api import builds
-from workspace_api.db import Build
+from workspace_api.db import ALL_TENANTS, Build
 
 pytestmark = pytest.mark.db
 
@@ -108,7 +108,7 @@ def test_failed_build_and_worker_errors_are_recorded(client: TestClient, app: Fa
 
 def test_stale_running_builds_are_recovered(client: TestClient, app: FastAPI, pid: str) -> None:
     build = client.post(f"/api/v1/projects/{pid}/builds").json()
-    session = app.state.db.new_session()
+    session = app.state.db.new_session(ALL_TENANTS)
     try:
         session.execute(
             update(Build)

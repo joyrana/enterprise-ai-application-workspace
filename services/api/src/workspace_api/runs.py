@@ -26,19 +26,19 @@ from sqlalchemy import ColumnElement, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from appspec import ApplicationSpec, Provenance, Source
+from appspec import ApplicationSpec, FactStatus, Provenance, Source
 from model_gateway import Budget, ModelError, Usage, check_data_policy
 from skill_sdk import (
     Decision,
     Outcome,
     RoutingError,
-    ScanReport,
     SkillContext,
     SkillRegistry,
     SkillRouter,
     SpecCommand,
     apply_commands,
     flag_echoes,
+    scan_spec,
     scan_text,
     unmet_preconditions,
 )
@@ -48,7 +48,7 @@ from .access import Role, SecondApproverRequired
 from .ai import ModelRuntime
 from .auth import Principal
 from .config import RunExecution
-from .db import Database, Project, WorkflowRun
+from .db import ALL_TENANTS, Database, Project, WorkflowRun
 from .errors import (
     FieldError,
     IdempotencyConflict,
@@ -94,8 +94,15 @@ class InvalidRequest(service.InvalidRequest):
 
 
 def _classification(spec: ApplicationSpec) -> str | None:
-    value = spec.security.classification.value
-    return value.value if value is not None else None
+    """The project's classification, or None while no person has set or confirmed one.
+
+    A model's proposal does not count: accepting it must not open the door to a remote provider.
+    """
+    fact = spec.security.classification
+    if fact.value is None:
+        return None
+    by_model = fact.provenance is not None and fact.provenance.source is Source.MODEL
+    return None if by_model and fact.status is not FactStatus.CONFIRMED else fact.value.value
 
 
 def _model_info(raw: dict[str, Any] | None) -> RunModelInfo | None:
@@ -168,6 +175,7 @@ def _run_out(run: WorkflowRun) -> RunOut:
         decisions=run.decisions,
         workflow_id=run.workflow_id,
         workflow_step=run.workflow_step,
+        redacted=run.redacted_at is not None,
         created_by=run.created_by,
         created_at=run.created_at,
         started_at=run.started_at,
@@ -302,6 +310,8 @@ def new_run(
 ) -> WorkflowRun:
     """Insert a queued run (screened for prompt injection) and audit it. The caller commits and executes."""
     report = scan_text(message)
+    # Text accepted earlier is part of later prompts, so it is screened too (indirect injection).
+    spec_signals = scan_spec(service.current_spec(session, project))
     run = WorkflowRun(
         id=uuid.uuid4(),
         tenant_id=principal.tenant_id,
@@ -310,7 +320,8 @@ def new_run(
         skill_version=skill_version,
         status="queued",
         input={"message": message},
-        safety=report.model_dump(mode="json") | {"flagged_proposals": []},
+        safety=report.model_dump(mode="json")
+        | {"flagged_proposals": [], "spec_signals": [s.model_dump(mode="json") for s in spec_signals]},
         base_revision=project.current_revision,
         created_by=principal.user_id,
         idempotency_key=idempotency_key,
@@ -330,6 +341,7 @@ def new_run(
         message_chars=len(message),
         injection_risk=report.risk,
         injection_signals=sorted({s.kind.value for s in report.signals}),
+        spec_injection_paths=[s.path for s in spec_signals][:10],
         workflow_id=str(workflow_id) if workflow_id else None,
     )
     return run
@@ -448,7 +460,7 @@ def execute_run(db: Database, run_id: uuid.UUID, runtime: ModelRuntime, registry
     """Execute a queued run inside the API process (inline mode), and any workflow step it unlocks."""
     pending = [run_id]
     while pending:
-        with db.new_session() as session:
+        with db.new_session(ALL_TENANTS) as session:
             claim = _claim(session, "inline", WorkflowRun.id == pending.pop(0), WorkflowRun.status == "queued")
         if claim is not None:
             pending.extend(execute_claimed(db, claim, runtime, registry))
@@ -462,13 +474,19 @@ def execute_claimed(
     When the run is a workflow step, the workflow checkpoint is updated in the same transaction.
     Returns the queued runs of steps that can start next.
     """
-    session = db.new_session()
+    session = db.new_session(ALL_TENANTS)
     try:
         run = session.get(WorkflowRun, claim.id)
         assert run is not None
         run_id = run.id
         principal = Principal(tenant_id=run.tenant_id, user_id=run.created_by, system=True)
-        project = service.find_project(session, principal, run.project_id)
+        # From here on this session works for one tenant, like a request does.
+        session.commit()
+        session.info["tenant_id"] = run.tenant_id
+        try:
+            project = service.find_project(session, principal, run.project_id)
+        except NotFound:
+            return []  # deleted since the claim; deleting already ended this run
         spec = service.spec_at(session, project, run.base_revision)
         message = _message(run)
         # Everything the skill needs is loaded. End the transaction so the pooled connection is
@@ -530,10 +548,10 @@ def execute_claimed(
                     "proposals": [p.model_dump(mode="json") for p in output.proposals],
                 }
                 model = output.model
-                if run.safety and run.safety.get("signals"):
-                    stored = {k: v for k, v in run.safety.items() if k != "flagged_proposals"}
-                    report = ScanReport.model_validate(stored)
-                    flags = flag_echoes(message, report, output.proposals)
+                suspicious = [message, *(s.text for s in scan_spec(spec))]
+                flags = [f for text in suspicious for f in flag_echoes(text, scan_text(text), output.proposals)]
+                if run.safety and flags:
+                    flags = list({f.proposal_id: f for f in reversed(flags)}.values())
                     run.safety = run.safety | {"flagged_proposals": [f.model_dump() for f in flags]}
         except ModelError as exc:
             error = {"kind": exc.kind.value, "message": exc.user_message}

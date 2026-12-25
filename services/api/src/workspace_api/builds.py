@@ -31,7 +31,7 @@ from codegen_react import toolchain
 from . import code, leases, service
 from .access import Role
 from .auth import Principal
-from .db import BUILD_ACTIVE, Build, Database
+from .db import ALL_TENANTS, BUILD_ACTIVE, Build, Database
 from .errors import BuildAlreadyActive, BuildNotSupported, NotFound, TooManyBuilds
 from .schemas import BuildOut, BuildPage, BuildReportOut
 
@@ -193,7 +193,7 @@ def process_one(
     worker: str | None = None,
 ) -> uuid.UUID | None:
     """Claim one build, run it in the isolated runner and store the report if the claim still holds."""
-    session = db.new_session()
+    session = db.new_session(ALL_TENANTS)
     try:
         recover_stale(session)
         claim = claim_next(session, worker or socket.gethostname())
@@ -202,6 +202,9 @@ def process_one(
         build = session.get(Build, claim.id)
         assert build is not None
         principal = Principal(tenant_id=build.tenant_id, user_id=build.requested_by, system=True)
+        # From here on this session works for one tenant, like a request does.
+        session.commit()
+        session.info["tenant_id"] = build.tenant_id
         try:
             number, generated = code.project_at(session, principal, build.project_id, build.spec_revision)
             project = service.find_project(session, principal, build.project_id)

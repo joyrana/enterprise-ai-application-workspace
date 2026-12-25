@@ -5,6 +5,18 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 4: Data protection (ADR-0022)
+
+- PostgreSQL row-level security on every table. The whole API test suite runs as an ordinary
+  database role, so it applies to every test.
+- An append-only audit trail that outlives projects.
+- Project deletion with a restore window, and optional retention for prompts and audit events.
+- Unclassified projects never reach a remote model.
+- The specification itself is screened for injected instructions, not only the request.
+- Backup and restore scripts, rehearsed in CI with an integrity check
+  ([procedure](operations/backup-and-restore.md)).
+- Evidence: `test_data_protection.py`, `test_backup_restore.py`.
+
 ### Phase 3: Identity and access (ADR-0021)
 
 - Sign-in with any OpenID Connect provider. The API verifies tokens; the web app uses

@@ -35,6 +35,7 @@ import {
 import { usePermissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
 import { formatDateTime } from "../../format";
+import { ClassifyProject } from "./ClassifyProject";
 import { WorkflowProgress } from "./WorkflowProgress";
 import { GROUP_LABELS, OUTCOME_LABELS, viewProposal, type ProposalGroup, type ProposalView } from "./proposals";
 
@@ -159,6 +160,8 @@ const useStyles = makeStyles({
 
 interface Props {
   projectId: string;
+  /** The current specification, when known: a remote model needs its classification. */
+  revision?: SpecRevision;
   etag: string;
   onApplied: (next: { revision: SpecRevision; etag: string }) => void;
   /** Poll interval while a run is in progress. */
@@ -179,7 +182,7 @@ function isWorkflowOpen(workflow: Workflow | null): boolean {
   return workflow !== null && workflow.status !== "completed" && workflow.status !== "cancelled";
 }
 
-export function DiscoveryTab({ projectId, etag, onApplied, pollMs = 1500, scanDelayMs = 400 }: Props) {
+export function DiscoveryTab({ projectId, revision, etag, onApplied, pollMs = 1500, scanDelayMs = 400 }: Props) {
   const styles = useStyles();
   const { canEdit } = usePermissions();
   const [status, setStatus] = useState<AiStatus | null>(null);
@@ -341,6 +344,10 @@ export function DiscoveryTab({ projectId, etag, onApplied, pollMs = 1500, scanDe
         </MessageBar>
       )}
 
+      {status.remote && revision && !revision.spec.security?.classification?.value && (
+        <ClassifyProject projectId={projectId} revision={revision} etag={etag} onSaved={onApplied} />
+      )}
+
       <Field
         label="Skill"
         hint={selected ? selected.description : "The workspace picks the skill that fits your request."}
@@ -443,7 +450,27 @@ function RunView({ projectId, run, skills, etag, onApplied, onRetry, onReload }:
     [run.safety],
   );
   const decisionFor = (id: string): DecisionValue => decisions[id] ?? (flagged.has(id) ? "reject" : "accept");
-  const warning = run.safety && run.safety.risk !== "none" ? <InjectionWarning scan={run.safety} phase="run" /> : null;
+  const specSignals = run.safety?.spec_signals ?? [];
+  const warning = (
+    <>
+      {run.safety && run.safety.risk !== "none" && <InjectionWarning scan={run.safety} phase="run" />}
+      {specSignals.length > 0 && (
+        <MessageBar intent="warning" layout="multiline">
+          <MessageBarBody>
+            <MessageBarTitle>The specification contains text that looks like instructions to the AI</MessageBarTitle>
+            Every AI run reads the specification, so check these places. Proposals that repeat the text start as Reject.
+            <ul className={styles.list} aria-label="Flagged specification text">
+              {specSignals.map((s) => (
+                <li key={`${s.path}:${s.kind}`}>
+                  <code>{s.path}</code>: <q>{s.excerpt}</q>
+                </li>
+              ))}
+            </ul>
+          </MessageBarBody>
+        </MessageBar>
+      )}
+    </>
+  );
   const [applying, setApplying] = useState(false);
   const [applyError, setApplyError] = useState<unknown>(null);
   const [results, setResults] = useState<ApplyRunResult["results"] | null>(null);
@@ -474,6 +501,14 @@ function RunView({ projectId, run, skills, etag, onApplied, onRetry, onReload }:
         <MessageBarActions>
           <Button onClick={() => onRetry(run.message)}>Use this request again</Button>
         </MessageBarActions>
+      </MessageBar>
+    );
+  }
+
+  if (run.redacted) {
+    return (
+      <MessageBar intent="info">
+        <MessageBarBody>This run&apos;s request and proposals were erased by your retention policy.</MessageBarBody>
       </MessageBar>
     );
   }

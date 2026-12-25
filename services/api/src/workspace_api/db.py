@@ -10,13 +10,13 @@ Tables:
 * ``workflow_runs`` — skill executions (AI runs) and the proposals awaiting a decision.
 * ``workflows`` — multi-step workflows; ``state`` is the checkpoint (ADR-0012).
 
-Every query in the service layer filters on ``tenant_id``.
+Every query in the service layer filters on ``tenant_id``. Row-level security enforces the same
+rule in PostgreSQL, so a forgotten filter returns nothing instead of another tenant's data.
 """
 
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
 
@@ -31,11 +31,12 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     create_engine,
+    event,
     func,
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.engine import Engine
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from .config import RunExecution
@@ -58,8 +59,12 @@ class Project(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     idempotency_fingerprint: Mapped[str | None] = mapped_column(String(80))
+    #: Set when deleted. The data is removed for good after a grace period (ADR-0022).
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    deleted_by: Mapped[str | None] = mapped_column(String(128))
 
     __table_args__ = (
+        Index("ix_projects_deleted", "deleted_at"),
         UniqueConstraint("tenant_id", "idempotency_key", name="uq_projects_tenant_idempotency_key"),
         Index("ix_projects_tenant_created", "tenant_id", "created_at", "id"),
     )
@@ -106,15 +111,17 @@ class AuditEvent(Base):
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
     tenant_id: Mapped[str] = mapped_column(String(64), nullable=False)
-    project_id: Mapped[uuid.UUID | None] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE")
-    )
+    #: Not a foreign key: the trail outlives a deleted project (ADR-0022).
+    project_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     actor: Mapped[str] = mapped_column(String(128), nullable=False)
     action: Mapped[str] = mapped_column(String(64), nullable=False)
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     details: Mapped[dict[str, Any]] = mapped_column(JSONB, nullable=False, default=dict)
 
-    __table_args__ = (Index("ix_audit_tenant_project_id", "tenant_id", "project_id", "id"),)
+    __table_args__ = (
+        Index("ix_audit_tenant_project_id", "tenant_id", "project_id", "id"),
+        Index("ix_audit_occurred", "occurred_at"),
+    )
 
 
 RUN_STATUSES = ("queued", "running", "succeeded", "failed")
@@ -151,6 +158,8 @@ class Workflow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Set when retention erased the request text and proposals.
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     idempotency_fingerprint: Mapped[str | None] = mapped_column(String(80))
 
@@ -193,6 +202,8 @@ class WorkflowRun(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    #: Set when retention erased the request text and proposals.
+    redacted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     idempotency_key: Mapped[str | None] = mapped_column(String(128))
     idempotency_fingerprint: Mapped[str | None] = mapped_column(String(80))
     #: Set when the run is a step of a multi-step workflow.
@@ -270,6 +281,16 @@ class OrgSettings(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
+#: Matches every tenant's rows. Only for workers, retention and verification.
+ALL_TENANTS = "*"
+
+
+def _set_tenant(session: Session, _: object, connection: Connection) -> None:
+    """Tell PostgreSQL the tenant at the start of every transaction (``SET LOCAL`` semantics)."""
+    tenant = session.info.get("tenant_id", "")
+    connection.execute(text("SELECT set_config('app.tenant_id', :tenant, true)"), {"tenant": tenant})
+
+
 class Database:
     """Owns the engine and session factory for one application instance."""
 
@@ -278,16 +299,22 @@ class Database:
     ) -> None:
         self.engine: Engine = create_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow)
         # Recovery differs by mode: only a deployment with workers may leave work queued.
-        info = {"run_execution": run_execution}
-        self._sessions = sessionmaker(bind=self.engine, expire_on_commit=False, info=info)
+        self._info = {"run_execution": run_execution}
+        self._sessions = sessionmaker(bind=self.engine, expire_on_commit=False)
+        event.listen(self._sessions, "after_begin", _set_tenant)
 
-    def session(self) -> Iterator[Session]:
-        with self._sessions() as session:
-            yield session
+    def new_session(self, tenant_id: str) -> Session:
+        """A session that can only see and change ``tenant_id``'s rows (row-level security).
 
-    def new_session(self) -> Session:
-        """A session owned by the caller (background work outside a request). Close it when done."""
-        return self._sessions()
+        Workers pass ``ALL_TENANTS`` to look for work. Close the session when done.
+        """
+        return self._sessions(info={"tenant_id": tenant_id, **self._info})
+
+    def isolates_tenants(self) -> bool:
+        """False when the database role ignores row-level security (superuser or BYPASSRLS)."""
+        with self.engine.connect() as connection:
+            query = "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname = current_user"
+            return not connection.scalar(text(query))
 
     def dispose(self) -> None:
         self.engine.dispose()

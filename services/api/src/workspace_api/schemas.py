@@ -126,6 +126,7 @@ class SpecValidationResult(ApiModel):
 
 class AuditEventOut(ApiModel):
     id: int
+    project_id: uuid.UUID | None = None
     actor: str
     action: str
     occurred_at: datetime
@@ -219,7 +220,18 @@ class FlaggedProposal(ApiModel):
     phrase: str = Field(description="Text from the flagged part of the request that the proposal repeats.")
 
 
+class SpecSignal(ApiModel):
+    path: str = Field(description="Where in the specification the text is.")
+    kind: str
+    severity: str
+    excerpt: str
+
+
 class RunSafety(SafetyScan):
+    spec_signals: list[SpecSignal] = Field(
+        default_factory=list,
+        description="Instruction-like text found in the specification itself, which later prompts include.",
+    )
     flagged_proposals: list[FlaggedProposal] = Field(
         description="Proposals that repeat content from flagged sentences. Review them before accepting."
     )
@@ -265,6 +277,7 @@ class RunOut(ApiModel):
     decisions: dict[str, str] | None
     workflow_id: uuid.UUID | None = Field(default=None, description="Set when this run is a workflow step.")
     workflow_step: int | None = Field(default=None, description="Index of the workflow step this run executes.")
+    redacted: bool = Field(default=False, description="The request text and proposals were erased by retention.")
     created_by: str
     created_at: datetime
     started_at: datetime | None
@@ -589,3 +602,14 @@ class OrgAccessOut(ApiModel):
 
 class OrgAccessUpdate(RequestModel):
     access: AccessSettings
+
+
+class DeletedProject(ApiModel):
+    id: uuid.UUID
+    name: str
+    deleted_at: datetime | None
+    deleted_by: str | None
+
+
+class DeletedProjectList(ApiModel):
+    items: list[DeletedProject]

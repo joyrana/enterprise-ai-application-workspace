@@ -24,6 +24,7 @@ ROLES = ("viewer", "editor", "approver", "admin")
 #: The weakest role each project route accepts. A new route must be added here to pass.
 MATRIX: dict[tuple[str, str], str] = {
     ("GET", ""): READ,
+    ("DELETE", ""): MANAGE,
     ("GET", "/spec"): READ,
     ("PUT", "/spec"): EDIT,
     ("POST", "/spec/validate"): READ,
@@ -87,6 +88,8 @@ def _call(client: TestClient, spec: dict[str, Any], pid: str, method: str, path:
         url = url.replace("{" + name + "}", ID)
     url = url.replace("{revision}", "1").replace("{user_id}", "someone")
     params = {"path": "README.md", "from": "1"} if method == "GET" and path.startswith("/code/") else None
+    if (method, path) == ("DELETE", ""):
+        params = {"confirm_name": "P"}
     body = bodies.get(path) if method in ("POST", "PUT") else None
     response = client.request(method, url, json=body, params=params, headers={**headers(user), "If-Match": '"r1"'})
     return response.status_code

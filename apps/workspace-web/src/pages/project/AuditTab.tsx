@@ -17,6 +17,8 @@ const useStyles = makeStyles({ scroll: { overflowX: "auto" } });
 
 const ACTION_LABELS: Record<string, string> = {
   "project.created": "Project created",
+  "project.deleted": "Project deleted",
+  "project.restored": "Project restored",
   "spec.revised": "Specification revised",
   "ai.run.started": "AI run started",
   "ai.run.succeeded": "AI run completed",

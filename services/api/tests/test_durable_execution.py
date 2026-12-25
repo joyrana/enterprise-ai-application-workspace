@@ -23,7 +23,7 @@ from model_gateway import Capabilities, FakeProvider
 from workspace_api import builds, leases, run_worker, runs
 from workspace_api.ai import ModelRuntime
 from workspace_api.config import ConfigError, RunExecution, Settings
-from workspace_api.db import Database, WorkflowRun
+from workspace_api.db import ALL_TENANTS, Database, WorkflowRun
 from workspace_api.worker_loop import poll
 from workspace_skills import default_registry
 
@@ -62,8 +62,9 @@ def queued(app: FastAPI, client: TestClient, database_url: str) -> Iterator[tupl
 
 
 def expire(db: Database, table: str = "workflow_runs") -> None:
-    with db.engine.begin() as conn:
+    with db.new_session(ALL_TENANTS) as conn:
         conn.execute(text(f"UPDATE {table} SET lease_expires_at = now() - interval '1 second' WHERE status='running'"))
+        conn.commit()
 
 
 def test_the_api_only_queues_and_a_worker_executes(queued: Any, client: TestClient) -> None:
@@ -77,7 +78,7 @@ def test_the_api_only_queues_and_a_worker_executes(queued: Any, client: TestClie
 
 def test_a_run_whose_worker_died_is_started_again(queued: Any, client: TestClient) -> None:
     db, project, run_id = queued
-    with db.new_session() as session:
+    with db.new_session(ALL_TENANTS) as session:
         assert runs.claim_next(session, "dies") is not None
         assert runs.claim_next(session, "too-early") is None  # the lease still protects it
     expire(db)
@@ -105,10 +106,10 @@ def test_a_late_result_never_overwrites_the_new_owner(queued: Any, client: TestC
 def test_repeated_crashes_fail_the_run_and_free_the_tenant(queued: Any, client: TestClient) -> None:
     db, project, run_id = queued
     for _ in range(runs.MAX_RUN_ATTEMPTS):
-        with db.new_session() as session:
+        with db.new_session(ALL_TENANTS) as session:
             assert runs.claim_next(session, "crashes") is not None
         expire(db)
-    with db.new_session() as session:
+    with db.new_session(ALL_TENANTS) as session:
         assert runs.claim_next(session, "w") is None
     # Starting a new run is what a user does next. It must not count the dead one.
     for _ in range(3):
@@ -119,8 +120,9 @@ def test_repeated_crashes_fail_the_run_and_free_the_tenant(queued: Any, client: 
 
 def test_the_active_limit_holds_under_parallel_starts(queued: Any, client: TestClient) -> None:
     db, project, _ = queued
-    with db.engine.begin() as conn:
+    with db.new_session(ALL_TENANTS) as conn:
         conn.execute(text("DELETE FROM workflow_runs"))
+        conn.commit()
     with ThreadPoolExecutor(8) as pool:
         codes = list(
             pool.map(
@@ -132,13 +134,13 @@ def test_the_active_limit_holds_under_parallel_starts(queued: Any, client: TestC
 
 def test_heartbeat_keeps_a_long_run(queued: Any) -> None:
     db, _, _ = queued
-    with db.new_session() as session:
+    with db.new_session(ALL_TENANTS) as session:
         claim = runs.claim_next(session, "w")
         assert claim is not None
     expire(db)
     with leases.heartbeat(db, WorkflowRun, claim, max_s=5, interval_s=0.05):
         time.sleep(0.4)
-    with db.new_session() as session:
+    with db.new_session(ALL_TENANTS) as session:
         assert runs.claim_next(session, "other") is None
 
 

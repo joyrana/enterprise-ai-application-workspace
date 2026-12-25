@@ -48,7 +48,7 @@ ignore = ["S101"]  # asserts are fine in tests and narrowing
 known-first-party = ["appspec", "build_runner", "codegen_angular", "org_policy", "codegen_react", "design_system", "model_gateway", "skill_sdk", "workspace_skills", "workspace_evals", "workspace_api"]
 
 [tool.ruff.lint.per-file-ignores]
-"**/tests/**" = ["S105", "S106", "S608"]
+"**/tests/**" = ["S105", "S106", "S603", "S607", "S608"]
 
 [tool.mypy]
 python_version = "3.12"

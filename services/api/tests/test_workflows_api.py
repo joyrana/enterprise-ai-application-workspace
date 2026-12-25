@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.engine import Engine
 
 from model_gateway import Capabilities, ErrorKind, FakeProvider, ModelError
 from workspace_api.ai import ModelRuntime
@@ -204,14 +205,14 @@ def test_failed_step_is_resumed_once_then_refused(
 
 
 def test_interrupted_step_is_recovered_and_resumed(
-    app: FastAPI, client: TestClient, pid: str, ai: Callable[..., FakeProvider]
+    admin_engine: Engine, app: FastAPI, client: TestClient, pid: str, ai: Callable[..., FakeProvider]
 ) -> None:
     """Simulate a process that stopped mid-step: the run never finished and nothing updated the checkpoint."""
     ai(DISCOVERY)
     wid = start(client, pid).json()["id"]
     run_id = get(client, pid, wid)["steps"][0]["run_ids"][0]
     long_ago = datetime.now(UTC) - timedelta(hours=2)
-    with app.state.db.engine.begin() as conn:
+    with admin_engine.begin() as conn:
         conn.execute(
             text("UPDATE workflow_runs SET status='running', result=NULL, started_at=:t WHERE id=:id"),
             {"t": long_ago, "id": run_id},

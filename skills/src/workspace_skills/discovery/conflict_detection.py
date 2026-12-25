@@ -30,7 +30,9 @@ from workspace_skills.common import (
     norm,
     read_message,
     require_provider,
+    spec_block,
     summarize,
+    with_spec_notice,
     wrap_user_text,
 )
 
@@ -87,11 +89,11 @@ def near_duplicates(spec: ApplicationSpec) -> list[tuple[str, str]]:
 def build_messages(spec: ApplicationSpec, message: str) -> list[Message]:
     listed = "\n".join(f"- id: {i} | {kind}: {text}" for i, kind, text in elements(spec))
     user = (
-        f"Confirmed context:\n{confirmed_context(spec)}\n\n<elements>\n{listed}\n</elements>\n\n"
+        f"Confirmed context:\n{confirmed_context(spec)}\n\n{spec_block('elements', listed)}\n\n"
         f"{wrap_user_text(message or 'Check these requirements for conflicts.')}"
     )
     system = load_prompt(__package__ or "workspace_skills.discovery", "conflict_detection_v1.md")
-    return [Message(role="system", content=system), Message(role="user", content=user)]
+    return [Message(role="system", content=system), Message(role="user", content=with_spec_notice(user, spec))]
 
 
 def to_proposals(

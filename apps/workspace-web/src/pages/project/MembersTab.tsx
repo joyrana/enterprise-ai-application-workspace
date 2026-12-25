@@ -21,6 +21,7 @@ import { usePermissions } from "../../auth/projectRole";
 import { ProblemMessage } from "../../components/ProblemMessage";
 import { formatDateTime } from "../../format";
 import { useAsync } from "../../hooks/useAsync";
+import { DeleteProject } from "./DeleteProject";
 
 const ROLES: { id: ProjectRole; label: string }[] = [
   { id: "viewer", label: "Viewer: read" },
@@ -36,7 +37,7 @@ const useStyles = makeStyles({
 });
 
 /** Who can do what in this project (ADR-0021). */
-export function MembersTab({ projectId }: { projectId: string }) {
+export function MembersTab({ projectId, projectName }: { projectId: string; projectName: string }) {
   const styles = useStyles();
   const { canManage, role: myRole } = usePermissions();
   const { state, reload, setData } = useAsync<MemberList>(
@@ -152,6 +153,11 @@ export function MembersTab({ projectId }: { projectId: string }) {
           </TableBody>
         </Table>
       </div>
+      {canManage && (
+        <div>
+          <DeleteProject projectId={projectId} name={projectName} />
+        </div>
+      )}
     </div>
   );
 }

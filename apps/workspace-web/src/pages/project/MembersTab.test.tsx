@@ -48,4 +48,21 @@ describe("MembersTab", () => {
     expect(screen.queryByRole("button", { name: "Save revision" })).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: "Specification (JSON)" })).toHaveAttribute("readonly");
   });
+
+  it("deletes the project only after its name is typed", async () => {
+    const { calls } = mockFetch([
+      { method: "GET", path: SPEC, body: specRevision() },
+      { method: "GET", path: MEMBERS, body: { items: [member("alice", "admin")] } },
+      { method: "DELETE", path: `/api/v1/projects/${project.id}` },
+      { method: "GET", path: "/api/v1/projects", body: { items: [], next_cursor: null } },
+    ]);
+    renderAt(`/projects/${project.id}/members`);
+    await userEvent.click(await screen.findByRole("button", { name: "Delete project…" }));
+    const confirm = screen.getByRole("button", { name: "Delete project" });
+    expect(confirm).toBeDisabled();
+    await userEvent.type(screen.getByRole("textbox", { name: /Type the project/ }), "Finance ops");
+    await userEvent.click(confirm);
+    expect(await screen.findByText(/No projects yet/)).toBeInTheDocument();
+    expect(calls.find((c) => c.method === "DELETE")?.url).toContain("confirm_name=Finance+ops");
+  });
 });
