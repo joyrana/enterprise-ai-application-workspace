@@ -256,7 +256,7 @@ flowchart LR
 | Accessibility by default | IR rules (one h1, heading order, labels), Fluent semantics, axe WCAG 2.1 AA checks in CI on the workspace and on generated apps | ADR-0013, 0014 |
 | Data integrity | Optimistic concurrency (`ETag` / `If-Match`), idempotent creation, tenant scoping, audit trail, immutable revisions | ADR-0003, 0004 |
 | Measured, not asserted | Evaluation sets for discovery, routing and injection; results are recorded with their exact conditions in [docs/status.md](docs/status.md), by evidence tier | ADR-0010 |
-| Supply chain | Locked dependencies, SHA-pinned GitHub Actions, dependency audit, secret scan; secrets never in prompts, code or bundles | ADR-0006 |
+| Supply chain | Locked dependencies, SHA-pinned GitHub Actions, dependency audit, CodeQL, image scans, secret scan, signed release images with an SBOM; secrets never in prompts, code or bundles | ADR-0006, 0026 |
 
 Known gaps:
 - builds use container isolation unless you configure gVisor;

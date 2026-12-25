@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -107,12 +108,16 @@ def answer(system: str, user: str) -> dict[str, Any]:
 
 
 class Handler(BaseHTTPRequestHandler):
+    #: Seconds before every answer.
+    delay = 0.0
+
     def do_POST(self) -> None:
         if not self.path.endswith("/chat/completions"):
             self.send_error(404)
             return
         length = int(self.headers.get("Content-Length", "0"))
         body = json.loads(self.rfile.read(length) or b"{}")
+        time.sleep(self.delay)
         messages = body.get("messages", [])
         system = next((m["content"] for m in messages if m.get("role") == "system"), "")
         user = next((m["content"] for m in reversed(messages) if m.get("role") == "user"), "")
@@ -138,7 +143,9 @@ class Handler(BaseHTTPRequestHandler):
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", type=int, default=9100)
+    parser.add_argument("--delay", type=float, default=0.0)
     args = parser.parse_args()
+    Handler.delay = args.delay
     ThreadingHTTPServer(("127.0.0.1", args.port), Handler).serve_forever()
 
 

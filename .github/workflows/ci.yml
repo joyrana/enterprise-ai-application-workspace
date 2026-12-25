@@ -54,7 +54,7 @@ jobs:
         run: >-
           $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "pytest"
           uv run pytest --tb=short
-          --cov=appspec --cov=build_runner --cov=codegen_angular --cov=org_policy --cov=codegen_react --cov=design_system --cov=model_gateway --cov=skill_sdk --cov=workspace_skills --cov=workspace_evals --cov=workspace_api --cov-report=term-missing
+          --cov=appspec --cov=build_runner --cov=codegen_angular --cov=org_policy --cov=codegen_react --cov=design_system --cov=model_gateway --cov=skill_sdk --cov=workspace_skills --cov=workspace_evals --cov=workspace_api --cov-report=term-missing --cov-fail-under=90
           --junitxml=reports/pytest.xml
       - name: Routing eval baseline (lexical, deterministic; no thresholds yet)
         env:
@@ -105,9 +105,11 @@ jobs:
         env:
           DEBUG_PRINT_LIMIT: "1500" # keep DOM dumps short so failure annotations show the summary
           SUMMARY_PATTERN: "(Test Files|Tests) +[0-9]+"
-        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "vitest" npm test
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "vitest" npm test -- --coverage
       - name: Production build
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "build" npm run build
+      - name: Size of what people download first
+        run: node scripts/check-bundle.mjs
       - name: Dependency vulnerability audit (runtime dependencies)
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "npm audit" npm audit --omit=dev --audit-level=high
 
@@ -252,10 +254,6 @@ jobs:
         run: uv sync --locked
       - name: Build the runner image (workspace lockfile, installed without scripts)
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "runner image" docker build -f services/build-runner/Dockerfile -t workspace-build-runner:local .
-      - name: Which Node the image resolved to
-        run: |
-          docker pull -q node:22-bookworm-slim
-          echo "::notice title=node image::$(docker image inspect node:22-bookworm-slim --format '{{index .RepoDigests 0}}') $(docker run --rm --entrypoint node workspace-build-runner:local --version)"
       - name: Build a generated app in the sandbox; probe the sandbox with a hostile project; reject a tampered one
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "sandbox e2e" uv run python scripts/ci/sandbox_e2e.py --out reports/build-runner
       - name: Upload build-runner reports
@@ -327,6 +325,37 @@ jobs:
           path: reports/benchmark/
           retention-days: 30
 
+  load:
+    name: Load, with a worker killed half-way
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:5432/postgres
+      APP_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Install and migrate
+        run: |
+          uv sync --locked
+          (cd services/api && uv run alembic upgrade head)
+      - name: Load test
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "load test" uv run python scripts/ci/load_and_crash.py
+
   deployment:
     name: Deployment (images, Compose, Helm rolling upgrade)
     runs-on: ubuntu-24.04
@@ -342,6 +371,20 @@ jobs:
           $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "web image" docker build -f deploy/docker/web.Dockerfile -t workspace-web:local .
       - name: Start the production Compose file and check it from outside
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "compose" scripts/ci/compose_smoke.sh
+      - name: Known vulnerabilities with a fix (API image)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: workspace-api:local
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
+      - name: Known vulnerabilities with a fix (web image)
+        uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: workspace-web:local
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table
       - name: Lint the Helm chart
         run: |
           set -euo pipefail

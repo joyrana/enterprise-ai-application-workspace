@@ -46,6 +46,7 @@ describe("MembersTab", () => {
     expect(screen.queryByRole("button", { name: "Add member" })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: "Specification" }));
     expect(screen.queryByRole("button", { name: "Save revision" })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: "JSON" }));
     expect(screen.getByRole("textbox", { name: "Specification (JSON)" })).toHaveAttribute("readonly");
   });
 

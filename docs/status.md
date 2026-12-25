@@ -5,6 +5,18 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 8: Release quality (ADR-0026)
+
+- A form for every section of the specification, including access rules and confirmation. JSON is
+  still there.
+- A load test on every change that kills a worker half-way and checks that nothing is lost.
+- CodeQL, image vulnerability scans, coverage floors and a budget for the first download.
+- A release workflow that publishes signed images with an SBOM.
+- `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS` and weekly dependency updates.
+- Not done: a licence, an external security review, and a first release (the workflow has not run).
+- Evidence: the CI jobs "Load, with a worker killed half-way", "Static analysis" and "Deployment",
+  and the browser test in which someone adds an access rule without writing JSON.
+
 ### Phase 7: Trustworthy generated apps (ADR-0025)
 
 - Access rules decide what each role sees, and the generated API contract lists the roles for every

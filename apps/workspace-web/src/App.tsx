@@ -1,12 +1,15 @@
 import { FluentProvider, webDarkTheme, webLightTheme } from "@fluentui/react-components";
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "./components/AppShell";
 import { CreateProjectProvider } from "./pages/CreateProjectProvider";
 import { NotFoundPage } from "./pages/NotFoundPage";
-import { OrganizationPage } from "./pages/OrganizationPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
-import { ProjectPage } from "./pages/project/ProjectPage";
+import { LoadBoundary } from "./components/LoadBoundary";
+
+// Loaded when first opened, so the first page appears sooner.
+const OrganizationPage = lazy(() => import("./pages/OrganizationPage").then((m) => ({ default: m.OrganizationPage })));
+const ProjectPage = lazy(() => import("./pages/project/ProjectPage").then((m) => ({ default: m.ProjectPage })));
 
 function usePrefersDark(): boolean {
   const query = "(prefers-color-scheme: dark)";
@@ -24,14 +27,16 @@ export function AppRoutes() {
   return (
     <CreateProjectProvider>
       <AppShell>
-        <Routes>
-          <Route path="/" element={<Navigate to="/projects" replace />} />
-          <Route path="/projects" element={<ProjectsPage />} />
-          <Route path="/organization" element={<OrganizationPage />} />
-          <Route path="/projects/:projectId" element={<ProjectPage />} />
-          <Route path="/projects/:projectId/:tab" element={<ProjectPage />} />
-          <Route path="*" element={<NotFoundPage />} />
-        </Routes>
+        <LoadBoundary>
+          <Routes>
+            <Route path="/" element={<Navigate to="/projects" replace />} />
+            <Route path="/projects" element={<ProjectsPage />} />
+            <Route path="/organization" element={<OrganizationPage />} />
+            <Route path="/projects/:projectId" element={<ProjectPage />} />
+            <Route path="/projects/:projectId/:tab" element={<ProjectPage />} />
+            <Route path="*" element={<NotFoundPage />} />
+          </Routes>
+        </LoadBoundary>
       </AppShell>
     </CreateProjectProvider>
   );

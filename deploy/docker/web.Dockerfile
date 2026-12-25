@@ -1,6 +1,6 @@
 # The web app as static files behind nginx, which also forwards /api to the API.
 #   docker build -f deploy/docker/web.Dockerfile -t workspace-web .
-FROM node:22.12.0-bookworm-slim@sha256:35531c52ce27b6575d69755c73e65d4468dba93a25644eed56dc12879cae9213 AS build
+FROM node:22.24.0-bookworm-slim@sha256:c88745c2d38bc82ba20d2bdfdb18423b1d2b8968dbcfc6dbae140044ed14b31e AS build
 WORKDIR /src/apps/workspace-web
 COPY apps/workspace-web/package.json apps/workspace-web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -10,6 +10,10 @@ COPY apps/workspace-web ./
 RUN npx vite build && find dist -name '*.map' -delete
 
 FROM nginxinc/nginx-unprivileged:1.29-alpine-slim@sha256:59678856b05324b7f6371f26eb1520be7fcd8bdc8ab380fc4913db8503e5a842
+# Security fixes that are newer than the base image.
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY deploy/docker/nginx.conf.template /etc/nginx/templates/default.conf.template
 COPY --from=build /src/apps/workspace-web/dist /usr/share/nginx/html
 # API_UPSTREAM: where the API listens. CSP_IDENTITY: the identity provider's origin(s), which the
