@@ -1,0 +1,39 @@
+# Node maintenance takes one pod of a kind at a time, and the API and web app can scale with load.
+{{- $root := . }}
+{{- $kinds := list (list "api" "api" .Values.api) (list "web" "web" .Values.web) }}
+{{- if .Values.model.profile }}
+{{- $kinds = append $kinds (list "run-worker" "worker" .Values.worker) }}
+{{- end }}
+{{- range $kinds }}
+{{- $component := index . 0 }}
+{{- $values := index . 2 }}
+{{- if gt (int $values.replicas) 1 }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $root.Release.Name }}-{{ $component }}
+  labels: {{- include "workspace.labels" $root | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/component: {{ $component }}
+{{- end }}
+{{- if gt (int $values.maxReplicas) 0 }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $root.Release.Name }}-{{ $component }}
+  labels: {{- include "workspace.labels" $root | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $root.Release.Name }}-{{ $component }} }
+  minReplicas: {{ $values.replicas }}
+  maxReplicas: {{ $values.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: {{ $values.targetCpuPercent }} } }
+{{- end }}
+{{- end }}

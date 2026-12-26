@@ -6,7 +6,9 @@ metadata:
     {{- include "workspace.labels" . | nindent 4 }}
     app.kubernetes.io/component: api
 spec:
+  {{- if not (gt (int .Values.api.maxReplicas) 0) }}
   replicas: {{ .Values.api.replicas }}
+  {{- end }}
   strategy: { type: RollingUpdate, rollingUpdate: { maxUnavailable: 0, maxSurge: 1 } }
   selector:
     matchLabels:
@@ -75,17 +77,3 @@ spec:
     app.kubernetes.io/instance: {{ .Release.Name }}
     app.kubernetes.io/component: api
   ports: [{ name: http, port: 8000, targetPort: http }]
-{{- if gt (int .Values.api.replicas) 1 }}
----
-apiVersion: policy/v1
-kind: PodDisruptionBudget
-metadata:
-  name: {{ .Release.Name }}-api
-  labels: {{- include "workspace.labels" . | nindent 4 }}
-spec:
-  maxUnavailable: 1
-  selector:
-    matchLabels:
-      app.kubernetes.io/instance: {{ .Release.Name }}
-      app.kubernetes.io/component: api
-{{- end }}

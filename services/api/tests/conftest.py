@@ -15,6 +15,8 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine, make_url
 
+from model_gateway import Capabilities, FakeProvider
+from workspace_api.ai import ModelRuntime
 from workspace_api.app import create_app
 from workspace_api.config import Environment, Settings
 
@@ -152,3 +154,21 @@ def make_project(client: TestClient) -> Callable[..., dict[str, Any]]:
         return body
 
     return _make
+
+
+@pytest.fixture
+def ai(app: FastAPI) -> Callable[..., FakeProvider]:
+    """Give the app a scripted model: each reply answers one call."""
+
+    def _configure(*replies: Any) -> FakeProvider:
+        provider = FakeProvider(list(replies))
+        app.state.model_runtime = ModelRuntime(
+            label=f"{provider.profile}:{provider.model_id}",
+            profile=provider.profile,
+            model_id=provider.model_id,
+            capabilities=Capabilities(remote=False),
+            factory=lambda: provider,
+        )
+        return provider
+
+    return _configure

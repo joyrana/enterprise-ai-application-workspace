@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from .auth import Principal
 from .config import ConfigError, Settings
-from .db import ALL_TENANTS, AuditEvent, Database, Project, Workflow, WorkflowRun
+from .db import ALL_TENANTS, MAINTENANCE_LIMITS, AuditEvent, Database, Project, Workflow, WorkflowRun
 from .logs import configure_logging
 from .service import audit
 
@@ -103,7 +103,7 @@ def apply(session: Session, policy: RetentionPolicy) -> dict[str, int]:
 def main() -> int:
     settings = Settings.from_env(serves_requests=False)
     configure_logging(settings.log_level)
-    db = Database(settings.database_url)
+    db = Database(settings.database_url, limits=MAINTENANCE_LIMITS)
     try:
         with db.new_session(ALL_TENANTS) as session:
             apply(session, RetentionPolicy.from_env())

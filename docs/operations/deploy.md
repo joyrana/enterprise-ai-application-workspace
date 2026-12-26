@@ -15,6 +15,8 @@ You need PostgreSQL 16, an OpenID Connect provider and something that terminates
 
 ## 2a. One host: Compose
 
+Needs Docker Compose 2.17 or later.
+
 ```bash
 cp deploy/.env.example deploy/.env    # fill it in
 docker compose -f deploy/compose.yml --env-file deploy/.env up -d --build
@@ -52,6 +54,23 @@ the runner image there, install the unit in `deploy/build-host`, and set
 Take a backup ([procedure](backup-and-restore.md)), then repeat step 2 with the new images.
 Migrations run first. To roll back, deploy the previous images: they work with the newer schema.
 Do not downgrade the schema.
+
+## Scale
+
+- `api.maxReplicas` and `web.maxReplicas` turn on scaling by CPU. The cluster needs metrics-server.
+- Each API pod opens up to 10 database connections, and each worker up to 11 by default. Keep the
+  total below the database's `max_connections`, or put a pooler in transaction mode in between.
+- Add workers when AI runs wait: see the alert `WorkspaceQueueStuck`.
+
+## If people see "The workspace is busy or restarting"
+
+The API answered 503 because the database was away, a query took longer than 15 s, or something held
+a lock for more than 5 s. The log line `database unavailable` names the cause:
+
+- `QueryCanceled`: a slow query. Check the database's load.
+- `LockNotAvailable`: another session blocks a table. `pg_blocking_pids` shows which one.
+- `TimeoutError`: every connection of the pod was in use. Add API replicas.
+- Anything else: the database cannot be reached.
 
 ## If `/readyz` returns 503
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -126,6 +127,40 @@ def test_known_keys_survive_a_provider_outage(verifier: OidcVerifier, provider: 
     provider.down = True
     clock[0] += 7200
     assert verifier.verify(token()).user_id == "user-1"
+
+
+def test_nobody_waits_for_a_slow_provider_when_their_key_is_known(
+    verifier: OidcVerifier, provider: Provider, clock: list[float], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    verifier.verify(token())
+    answer, asked, fetch = threading.Event(), threading.Event(), verifier._fetch
+    calls: list[str] = []
+
+    def slow(url: str) -> Any:
+        calls.append(url)
+        asked.set()
+        answer.wait(10)
+        return fetch(url)
+
+    monkeypatch.setattr(verifier, "_fetch", slow)
+    monkeypatch.setattr("workspace_api.oidc.UNKNOWN_KEY_WAIT_S", 0.2)
+    provider.keys = [jwk(KEY, "k1"), jwk(OTHER_KEY, "k2")]
+    clock[0] += 7200
+    started = time.monotonic()
+    for _ in range(20):
+        verifier.verify(token())
+    assert asked.wait(2)
+    # Junk with an unknown key gives up quickly instead of holding a thread per request.
+    with pytest.raises(AuthUnavailable):
+        verifier.verify(token(kid="junk"))
+    assert time.monotonic() - started < 2
+    assert len(calls) == 1
+    answer.set()
+    for _ in range(100):
+        if "k2" in verifier._keys:
+            break
+        time.sleep(0.02)
+    assert verifier.verify(token(key=OTHER_KEY, kid="k2")).user_id == "user-1"
 
 
 def test_an_outage_at_startup_is_a_503_and_recovers(

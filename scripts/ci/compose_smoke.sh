@@ -13,9 +13,14 @@ expect() { # expect <what> <wanted> <actual>
   echo "ok: $1"
 }
 code() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
-expect "the page loads" 200 "$(code $base/)"
+expect "the page loads" 200 "$(code --retry 15 --retry-delay 1 --retry-all-errors $base/)" # the port opens a moment later
 expect "deep links load" 200 "$(code $base/projects/x/code)"
 expect "missing assets are 404" 404 "$(code $base/assets/none.js)"
+cache() { curl -sD - -o /dev/null "$1" | tr -d '\r' | grep -i '^cache-control:' | tr '[:upper:]' '[:lower:]'; }
+expect "API answers are never cached" "cache-control: no-store" "$(cache $base/api/v1/auth/config)"
+expect "the page is checked for updates" "cache-control: no-cache" "$(cache $base/)"
+asset="$(curl -s $base/ | grep -o '/assets/[^"]*\.js' | head -1)"
+expect "hashed files are cached" "cache-control: public, max-age=31536000, immutable" "$(cache "$base$asset")"
 expect "sign-in is configured" oidc "$(curl -s $base/api/v1/auth/config | python3 -c 'import json,sys; print(json.load(sys.stdin)["mode"])')"
 expect "forged identities are refused" 401 "$(code -H 'X-Dev-Tenant: a' -H 'X-Dev-User: b' -H 'X-Dev-Roles: org-admin' $base/api/v1/projects)"
 expect "API docs are not served" 404 "$(docker compose -f deploy/compose.yml exec -T api python -c "
@@ -28,5 +33,9 @@ expect "no source maps are published" 0 "$(compose exec -T web sh -c 'find /usr/
 headers="$(curl -sI $base/)"
 grep -qi "content-security-policy: default-src 'none'.*https://login.example.com" <<<"$headers" || { echo "::error::no CSP"; exit 1; }
 expect "the API runs as an unprivileged user" 10001 "$(compose exec -T api id -u)"
+# An upgrade of the API only: it gets a new container, usually with a new address.
+docker tag "${API_IMAGE:-workspace-api:local}" workspace-api:next
+API_IMAGE=workspace-api:next compose up -d --wait api web
+expect "the web app finds a replaced API" 200 "$(code --retry 15 --retry-delay 1 --retry-all-errors $base/api/v1/auth/config)"
 expect "row-level security is in force" f "$(compose exec -T postgres psql -U postgres -Atc "SELECT rolsuper OR rolbypassrls FROM pg_roles WHERE rolname='workspace'")"
 echo "::notice title=compose smoke::production Compose file starts and passes every check"

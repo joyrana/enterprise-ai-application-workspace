@@ -16,8 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import text
 from sqlalchemy.engine import Engine
 
-from model_gateway import Capabilities, ErrorKind, FakeProvider, ModelError
-from workspace_api.ai import ModelRuntime
+from model_gateway import ErrorKind, FakeProvider, ModelError
 
 pytestmark = pytest.mark.db
 
@@ -42,22 +41,6 @@ CRITERIA: dict[str, Any] = {
     ]
 }
 NO_CONFLICTS: dict[str, Any] = {"conflicts": []}
-
-
-@pytest.fixture
-def ai(app: FastAPI) -> Callable[..., FakeProvider]:
-    def _configure(*replies: Any) -> FakeProvider:
-        provider = FakeProvider(list(replies))
-        app.state.model_runtime = ModelRuntime(
-            label=f"{provider.profile}:{provider.model_id}",
-            profile=provider.profile,
-            model_id=provider.model_id,
-            capabilities=Capabilities(remote=False),
-            factory=lambda: provider,
-        )
-        return provider
-
-    return _configure
 
 
 @pytest.fixture
