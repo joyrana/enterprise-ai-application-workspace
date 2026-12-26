@@ -17,6 +17,7 @@ rule in PostgreSQL, so a forgotten filter returns nothing instead of another ten
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Any
@@ -293,10 +294,42 @@ SCHEMA_REVISION = "0012_usage"
 ALL_TENANTS = "*"
 
 
-def _set_tenant(session: Session, _: object, connection: Connection) -> None:
-    """Tell PostgreSQL the tenant at the start of every transaction (``SET LOCAL`` semantics)."""
-    tenant = session.info.get("tenant_id", "")
-    connection.execute(text("SELECT set_config('app.tenant_id', :tenant, true)"), {"tenant": tenant})
+@dataclass(frozen=True)
+class TimeLimits:
+    """How long PostgreSQL works or waits for this process, so that one blocked table or a long
+    query cannot use up every connection. Seconds."""
+
+    statement: int = 15
+    lock: int = 5
+    idle_in_transaction: int = 60
+
+
+#: Workers would rather wait than throw away the result of an AI run or a build.
+WORKER_LIMITS = TimeLimits(statement=60, lock=30)
+#: Upkeep reads and deletes in bulk.
+MAINTENANCE_LIMITS = TimeLimits(statement=600, lock=30, idle_in_transaction=600)
+
+_BEGIN = text(
+    "SELECT set_config('app.tenant_id', :tenant, true), set_config('statement_timeout', :statement, true), "
+    "set_config('lock_timeout', :lock, true), set_config('idle_in_transaction_session_timeout', :idle, true)"
+)
+
+
+def _begin(session: Session, _: object, connection: Connection) -> None:
+    """Tell PostgreSQL the tenant and the time limits at the start of every transaction.
+
+    ``SET LOCAL`` semantics, so this also works behind a connection pooler in transaction mode.
+    """
+    limits: TimeLimits = session.info["limits"]
+    connection.execute(
+        _BEGIN,
+        {
+            "tenant": session.info.get("tenant_id", ""),
+            "statement": f"{limits.statement}s",
+            "lock": f"{limits.lock}s",
+            "idle": f"{limits.idle_in_transaction}s",
+        },
+    )
 
 
 class UsageDaily(Base):
@@ -322,12 +355,30 @@ class Database:
         daily_token_limit: int = 0,
         pool_size: int = 5,
         max_overflow: int = 5,
+        limits: TimeLimits = TimeLimits(),  # noqa: B008 - immutable
     ) -> None:
-        self.engine: Engine = create_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow)
+        self.engine: Engine = create_engine(
+            url,
+            pool_pre_ping=True,
+            pool_size=pool_size,
+            max_overflow=max_overflow,
+            # Answer "busy" soon instead of letting requests pile up behind a full pool.
+            pool_timeout=10,
+            # Database errors are logged. Their text must not contain specifications or prompts.
+            hide_parameters=True,
+            # Notice a database that vanished without closing the connection (failover, network).
+            connect_args={
+                "connect_timeout": 5,
+                "keepalives_idle": 30,
+                "keepalives_interval": 10,
+                "keepalives_count": 3,
+                "tcp_user_timeout": 30_000,
+            },
+        )
         # Recovery differs by mode: only a deployment with workers may leave work queued.
-        self._info = {"run_execution": run_execution, "daily_token_limit": daily_token_limit}
+        self._info = {"run_execution": run_execution, "daily_token_limit": daily_token_limit, "limits": limits}
         self._sessions = sessionmaker(bind=self.engine, expire_on_commit=False)
-        event.listen(self._sessions, "after_begin", _set_tenant)
+        event.listen(self._sessions, "after_begin", _begin)
 
     def new_session(self, tenant_id: str) -> Session:
         """A session that can only see and change ``tenant_id``'s rows (row-level security).

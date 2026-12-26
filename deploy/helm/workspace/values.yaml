@@ -60,6 +60,9 @@ extraEnv: []
 
 api:
   replicas: 2
+  # Scales between replicas and maxReplicas by CPU. 0: a fixed number of replicas.
+  maxReplicas: 0
+  targetCpuPercent: 70
   resources:
     requests: { cpu: 200m, memory: 256Mi }
     limits: { memory: 768Mi }
@@ -71,6 +74,8 @@ worker:
     limits: { memory: 768Mi }
 web:
   replicas: 2
+  maxReplicas: 0
+  targetCpuPercent: 70
   resources:
     requests: { cpu: 25m, memory: 32Mi }
     limits: { memory: 128Mi }
