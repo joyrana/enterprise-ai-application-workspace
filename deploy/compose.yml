@@ -89,7 +89,8 @@ services:
       API_UPSTREAM: http://api:8000
       CSP_IDENTITY: ${CSP_IDENTITY:?set CSP_IDENTITY to the origin of your identity provider}
     ports: ["127.0.0.1:${WEB_PORT:-8080}:8080"]
-    depends_on: { api: { condition: service_healthy } }
+    # nginx looks the API's address up once, at start, so it restarts when Compose replaces the API.
+    depends_on: { api: { condition: service_healthy, restart: true } }
     cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped

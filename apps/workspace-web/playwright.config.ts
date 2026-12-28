@@ -7,7 +7,7 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "e2e",
-  testIgnore: ["generated/**", "oidc/**"], // these have their own configs
+  testIgnore: ["generated/**", "oidc/**", "keycloak/**"], // these have their own configs
   timeout: 90_000,
   expect: { timeout: 15_000 },
   fullyParallel: false,

@@ -24,7 +24,7 @@ from typing import Any
 
 from pydantic import TypeAdapter
 from sqlalchemy import ColumnElement, func, select, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from appspec import ApplicationSpec, FactStatus, Provenance, Source
@@ -235,7 +235,15 @@ def fail_abandoned(session: Session, registry: SkillRegistry, *conditions: Colum
         service.audit(session, principal, run.project_id, "ai.run.failed", run_id=str(run.id), error_kind="interrupted")
         session.flush()
         if run.workflow_id:
-            workflows.on_run_finished(session, run, None, registry)
+            try:
+                with session.begin_nested():
+                    workflows.on_run_finished(session, run, None, registry)
+            except OperationalError:
+                raise
+            except Exception:
+                # One broken workflow must not keep every other abandoned run, of every tenant,
+                # from being cleaned up. Reading the workflow brings its state up to date.
+                log.exception("workflow not updated", extra={"run_id": str(run.id)})
     session.commit()
     return len(rows)
 

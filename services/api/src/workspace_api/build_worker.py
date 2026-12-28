@@ -21,7 +21,7 @@ from build_runner import SandboxLimits
 
 from . import builds
 from .config import Environment, Settings
-from .db import Database
+from .db import WORKER_LIMITS, Database
 from .logs import configure_logging
 from .telemetry import serve_metrics
 from .worker_loop import poll, stop_on_signals
@@ -43,7 +43,7 @@ def main(argv: list[str] | None = None) -> int:
     settings = Settings.from_env(serves_requests=False)
     configure_logging(settings.log_level)
 
-    db = Database(settings.database_url)
+    db = Database(settings.database_url, limits=WORKER_LIMITS)
     limits = SandboxLimits(timeout_s=args.timeout, runtime=args.runtime)
     if settings.environment is Environment.PRODUCTION and not args.runtime:
         log.warning("builds share the host kernel; set BUILD_RUNNER_RUNTIME=runsc to isolate them with gVisor")

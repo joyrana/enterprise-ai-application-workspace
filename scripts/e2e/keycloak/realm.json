@@ -1,0 +1,65 @@
+{
+  "realm": "workspace",
+  "enabled": true,
+  "sslRequired": "none",
+  "accessTokenLifespan": 75,
+  "roles": { "realm": [{ "name": "workspace-admins" }] },
+  "clients": [
+    {
+      "clientId": "workspace-web",
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "redirectUris": ["http://127.0.0.1:4175/auth/callback"],
+      "webOrigins": ["http://127.0.0.1:4175"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://127.0.0.1:4175"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience of the workspace API",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.custom.audience": "workspace-api", "access.token.claim": "true" }
+        },
+        {
+          "name": "organization",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-hardcoded-claim-mapper",
+          "config": {
+            "claim.name": "tenant",
+            "claim.value": "acme",
+            "jsonType.label": "String",
+            "access.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "another-app",
+      "publicClient": true,
+      "directAccessGrantsEnabled": true
+    }
+  ],
+  "users": [
+    {
+      "username": "ada",
+      "enabled": true,
+      "email": "ada@example.com",
+      "firstName": "Ada",
+      "lastName": "Admin",
+      "credentials": [{ "type": "password", "value": "test-only", "temporary": false }],
+      "realmRoles": ["workspace-admins"]
+    },
+    {
+      "username": "vic",
+      "enabled": true,
+      "email": "vic@example.com",
+      "firstName": "Vic",
+      "lastName": "Viewer",
+      "credentials": [{ "type": "password", "value": "test-only", "temporary": false }]
+    }
+  ]
+}

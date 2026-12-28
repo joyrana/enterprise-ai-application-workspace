@@ -15,7 +15,7 @@ from sqlalchemy import select
 from appspec import content_hash, load_spec
 
 from .config import Settings
-from .db import ALL_TENANTS, Database, Project, SpecRevision
+from .db import ALL_TENANTS, MAINTENANCE_LIMITS, Database, Project, SpecRevision
 
 
 def verify(db: Database) -> tuple[int, int, list[str]]:
@@ -40,7 +40,7 @@ def verify(db: Database) -> tuple[int, int, list[str]]:
 
 
 def main() -> int:
-    db = Database(Settings.from_env(serves_requests=False).database_url)
+    db = Database(Settings.from_env(serves_requests=False).database_url, limits=MAINTENANCE_LIMITS)
     try:
         projects, revisions, problems = verify(db)
     finally:

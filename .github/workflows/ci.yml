@@ -184,6 +184,15 @@ jobs:
         env:
           SUMMARY_PATTERN: "[0-9]+ (passed|failed)"
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "playwright oidc" npm run e2e:oidc
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Sign-in tests with a real Keycloak
+        working-directory: apps/workspace-web
+        env:
+          SUMMARY_PATTERN: "[0-9]+ (passed|failed)"
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "playwright keycloak" npm run e2e:keycloak
       - name: API log and recent runs on failure
         if: failure()
         run: |
@@ -256,12 +265,16 @@ jobs:
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "runner image" docker build -f services/build-runner/Dockerfile -t workspace-build-runner:local .
       - name: Build a generated app in the sandbox; probe the sandbox with a hostile project; reject a tampered one
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "sandbox e2e" uv run python scripts/ci/sandbox_e2e.py --out reports/build-runner
+      - name: The same in gVisor, which gives builds a kernel of their own
+        run: |
+          scripts/ci/install_gvisor.sh
+          $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "sandbox e2e (gVisor)" uv run python scripts/ci/sandbox_e2e.py --runtime runsc --out reports/build-runner-gvisor
       - name: Upload build-runner reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: build-runner-reports
-          path: reports/build-runner/*.json
+          path: reports/build-runner*/*.json
           retention-days: 14
 
   benchmark:
@@ -355,6 +368,10 @@ jobs:
           (cd services/api && uv run alembic upgrade head)
       - name: Load test
         run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "load test" uv run python scripts/ci/load_and_crash.py
+      - name: Fuzz every API operation
+        env:
+          SUMMARY_PATTERN: "[0-9]+ generated"
+        run: $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "api fuzzing" scripts/ci/fuzz_api.sh
 
   deployment:
     name: Deployment (images, Compose, Helm rolling upgrade)
@@ -390,7 +407,7 @@ jobs:
           set -euo pipefail
           values="--set existingSecret=s --set oidc.issuer=https://login.example.com --set oidc.webClientId=w"
           $GITHUB_WORKSPACE/scripts/ci/run-annotated.sh "helm lint" helm lint --strict deploy/helm/workspace $values
-          helm template ws deploy/helm/workspace $values --set model.profile=ollama --set model.id=m --set metrics.prometheusOperator=true --set ingress.enabled=true --set ingress.host=h.example.com > /dev/null
+          helm template ws deploy/helm/workspace $values --set model.profile=ollama --set model.id=m --set api.maxReplicas=6 --set web.maxReplicas=4 --set metrics.prometheusOperator=true --set ingress.enabled=true --set ingress.host=h.example.com > /dev/null
       - name: Test the alerting rules
         env:
           PROMETHEUS_VERSION: "3.0.1"
@@ -436,6 +453,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+      # The review needs GitHub's dependency graph, a repository setting. Without it this job says so
+      # instead of failing: a check that is always red hides the ones that matter. Known
+      # vulnerabilities still fail the audits in the Python and web jobs, and the image scans.
+      - id: graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RANGE: ${{ github.event.pull_request.base.sha }}...${{ github.event.pull_request.head.sha }}
+        run: |
+          if gh api "repos/$GITHUB_REPOSITORY/dependency-graph/compare/$RANGE" > /dev/null 2> error.txt; then
+            echo "on=true" >> "$GITHUB_OUTPUT"
+          elif grep -qE "HTTP (403|404)" error.txt; then
+            echo "::warning title=Dependency review is off::Turn on the dependency graph in Settings > Advanced Security."
+          else
+            cat error.txt; exit 1
+          fi
+      - if: steps.graph.outputs.on == 'true'
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
           fail-on-severity: high

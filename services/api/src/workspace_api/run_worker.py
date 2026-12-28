@@ -25,7 +25,7 @@ from workspace_skills import default_registry
 from . import retention, runs
 from .ai import ModelRuntime
 from .config import RunExecution, Settings
-from .db import ALL_TENANTS, Database
+from .db import ALL_TENANTS, MAINTENANCE_LIMITS, WORKER_LIMITS, Database
 from .logs import configure_logging
 from .telemetry import configure_tracing, serve_metrics
 from .worker_loop import poll, stop_on_signals
@@ -56,9 +56,10 @@ class Sweeper:
     def __call__(self) -> bool:
         sweep(self._db, self._registry)
         if time.monotonic() >= self._retention_due:
-            with self._db.new_session(ALL_TENANTS) as session:
-                retention.apply(session, self._policy)
             self._retention_due = time.monotonic() + RETENTION_S
+            with self._db.new_session(ALL_TENANTS) as session:
+                session.info["limits"] = MAINTENANCE_LIMITS
+                retention.apply(session, self._policy)
         return False
 
 
@@ -95,6 +96,7 @@ def main(argv: list[str] | None = None) -> int:
         run_execution=RunExecution.WORKER,
         daily_token_limit=settings.daily_token_limit,
         pool_size=args.concurrency + 2,
+        limits=WORKER_LIMITS,
     )
     configure_tracing("workspace-run-worker")
     serve_metrics()
@@ -121,8 +123,10 @@ def main(argv: list[str] | None = None) -> int:
             thread.start()
         poll(Sweeper(db, registry, policy), stop, idle_s=SWEEP_S, alive_file=args.alive_file)
         log.info("run worker draining", extra={"worker": worker})
+        # One deadline for all slots together: it has to fit the orchestrator's grace period.
+        deadline = time.monotonic() + args.drain
         for thread in threads:
-            thread.join(args.drain)
+            thread.join(max(0.0, deadline - time.monotonic()))
         return 0
     finally:
         db.dispose()

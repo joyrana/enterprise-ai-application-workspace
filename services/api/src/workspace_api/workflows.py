@@ -69,6 +69,15 @@ def _definition(definition_id: str, version: str | None = None) -> WorkflowDefin
     return definition
 
 
+def _known_definition(wf: Workflow) -> WorkflowDefinition | None:
+    """The definition a workflow was started with, or None when this version no longer has it."""
+    definition = BUILT_IN_WORKFLOWS.get(wf.definition_id)
+    return definition if definition is not None and definition.version == wf.definition_version else None
+
+
+OUTDATED = "This workflow was started with an earlier version of its steps. Start a new one."
+
+
 def list_definitions() -> WorkflowDefinitionList:
     return WorkflowDefinitionList(
         items=[
@@ -101,12 +110,14 @@ def _active_run(session: Session, wf: Workflow, state: WorkflowState) -> Workflo
 
 
 def _out(session: Session, wf: Workflow) -> WorkflowOut:
-    definition = _definition(wf.definition_id, wf.definition_version)
+    definition = _known_definition(wf)
+    latest = BUILT_IN_WORKFLOWS.get(wf.definition_id)
+    known_steps = {s.id: s for s in latest.steps} if latest is not None else {}
     state = _state(wf)
     active = _active_run(session, wf, state)
     step = state.step
     can_resume = False
-    if state.status not in TERMINAL and step is not None:
+    if definition is not None and state.status not in TERMINAL and step is not None:
         if step.status is StepStatus.FAILED:
             can_resume = step.attempts < definition.max_attempts_per_step
         elif step.status is StepStatus.PENDING:
@@ -115,21 +126,21 @@ def _out(session: Session, wf: Workflow) -> WorkflowOut:
         id=wf.id,
         definition_id=wf.definition_id,
         definition_version=wf.definition_version,
-        name=definition.name,
+        name=latest.name if latest is not None else wf.definition_id,
         status=state.status.value,
         current_step=state.current,
         steps=[
             WorkflowStepOut(
                 id=s.step_id,
-                title=d.title,
-                skill_id=d.skill_id,
+                title=known_steps[s.step_id].title if s.step_id in known_steps else s.step_id,
+                skill_id=known_steps[s.step_id].skill_id if s.step_id in known_steps else "",
                 status=s.status.value,
                 attempts=s.attempts,
                 run_ids=[uuid.UUID(r) for r in s.run_ids],
                 reason=s.reason,
                 applied_revision=s.applied_revision,
             )
-            for s, d in zip(state.steps, definition.steps, strict=True)
+            for s in state.steps
         ],
         message=str(wf.input.get("message", "")),
         active_run_id=active.id if active else None,
@@ -187,8 +198,16 @@ def _drive(
     registry: SkillRegistry,
 ) -> list[uuid.UUID]:
     """Advance past finished/skippable steps and create the next step's run, if any."""
-    definition = _definition(wf.definition_id, wf.definition_version)
+    definition = _known_definition(wf)
     before = _state(wf)
+    if definition is None:
+        # The result of the step that just finished is kept. There is no next step to start.
+        ended = before.model_copy(deep=True)
+        ended.status = WorkflowStatus.FAILED
+        if ended.step is not None:
+            ended.step.reason = OUTDATED
+        _save(session, principal, wf, before, ended)
+        return []
     spec = service.current_spec(session, project)
 
     def unmet(skill_id: str) -> list[str]:
@@ -430,7 +449,9 @@ def resume_workflow(
     # Reconcile first: it locks the run before the workflow, like every other path does.
     get_workflow(session, principal, project_id, workflow_id, registry)
     wf = _lock(session, workflow_id, principal.tenant_id, project_id)
-    definition = _definition(wf.definition_id, wf.definition_version)
+    definition = _known_definition(wf)
+    if definition is None:
+        raise WorkflowStateConflict(OUTDATED)
     before = _state(wf)
     try:
         state = resume(definition, before)

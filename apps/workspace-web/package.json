@@ -18,7 +18,8 @@
     "gen:api": "openapi-typescript ../../contracts/openapi.json -o src/api/schema.d.ts && node scripts/copy-schema.mjs",
     "check:api": "openapi-typescript ../../contracts/openapi.json -o src/api/schema.check.d.ts && node scripts/compare.mjs src/api/schema.d.ts src/api/schema.check.d.ts && node scripts/copy-schema.mjs --check",
     "e2e": "playwright test",
-    "e2e:oidc": "playwright test -c playwright.oidc.config.ts"
+    "e2e:oidc": "playwright test -c playwright.oidc.config.ts",
+    "e2e:keycloak": "playwright test -c playwright.keycloak.config.ts"
   },
   "dependencies": {
     "@fluentui/react-components": "^9.54.0",

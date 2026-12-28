@@ -1,8 +1,11 @@
 # The browser tests run under the same Content-Security-Policy: vite.config.ts reads it from here.
 # style-src needs 'unsafe-inline' because Fluent UI inserts its styles at run time. Scripts do not.
-map $sent_http_content_type $cache_policy {
-    default                  "public, max-age=31536000, immutable";
-    "~*text/html"            "no-cache";
+# Files under /assets/ have their content's hash in the name, so they never change. API answers bring
+# their own Cache-Control (no-store): an empty value adds no header.
+map $uri $cache_policy {
+    default       "no-cache";
+    "~^/assets/"  "public, max-age=31536000, immutable";
+    "~^/api/"     "";
 }
 
 server {
@@ -39,6 +42,9 @@ server {
         proxy_set_header X-Dev-User "";
         proxy_set_header X-Dev-Roles "";
         proxy_read_timeout 120s;
+        # Added above for every answer; without these lines the API's copies would appear twice.
+        proxy_hide_header X-Content-Type-Options;
+        proxy_hide_header Referrer-Policy;
     }
 
     location /assets/ {

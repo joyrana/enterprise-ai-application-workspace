@@ -13,6 +13,8 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import InterfaceError, OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .metrics import REFUSED
@@ -64,6 +66,10 @@ class Unauthenticated(AppError):
 
 class AuthUnavailable(AppError):
     status, code, title = 503, "identity-provider-unavailable", "Sign-in cannot be checked right now"
+
+
+class DatabaseBusy(AppError):
+    status, code, title = 503, "database-unavailable", "The workspace is busy or restarting"
 
 
 class NotFound(AppError):
@@ -179,6 +185,19 @@ def install_error_handlers(app: FastAPI) -> None:
             ),
             headers={"Retry-After": str(exc.retry_after_s)} if exc.retry_after_s else None,
         )
+
+    async def _database(request: Request, exc: Exception) -> JSONResponse:
+        """The database is away, a query or lock took too long, or every connection is in use.
+
+        Nothing was committed, so trying again is safe.
+        """
+        cause = type(getattr(exc, "orig", None) or exc).__name__
+        log.warning("database unavailable", extra={"request_id": _request_id(request), "cause": cause})
+        busy = DatabaseBusy("Nothing was changed. Try again in a few seconds.", retry_after_s=5)
+        return await _app_error(request, busy)
+
+    for database_error in (OperationalError, InterfaceError, PoolTimeout):
+        app.add_exception_handler(database_error, _database)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(request: Request, exc: RequestValidationError) -> JSONResponse:

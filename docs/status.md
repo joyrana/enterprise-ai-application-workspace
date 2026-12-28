@@ -5,6 +5,19 @@
 The work that turns the milestones below into a deployable product is delivered as stacked pull
 requests. Each one states what it guarantees and which test shows it.
 
+### Phase 9: Graceful degradation (ADR-0027)
+
+- Time limits on every database transaction. A busy or absent database answers "try again" (503)
+  instead of hanging or failing with a 500.
+- A slow identity provider no longer holds up people who are already signed in.
+- API answers can no longer be cached by the browser or a proxy; the web server used to allow it.
+- Workflows started before an upgrade stay readable, and one broken workflow cannot stop the
+  cleanup of others.
+- The Helm chart can scale the API and web app with load.
+- Not done: a licence, an external security review, a first release, and a test with real AI models.
+- Evidence: `test_resilience.py`, and the CI steps with a real Keycloak, with gVisor, and with a
+  fuzzer on every API operation.
+
 ### Phase 8: Release quality (ADR-0026)
 
 - A form for every section of the specification, including access rules and confirmation. JSON is
@@ -13,7 +26,6 @@ requests. Each one states what it guarantees and which test shows it.
 - CodeQL, image vulnerability scans, coverage floors and a budget for the first download.
 - A release workflow that publishes signed images with an SBOM.
 - `SECURITY.md`, `CONTRIBUTING.md`, `CODEOWNERS` and weekly dependency updates.
-- Not done: a licence, an external security review, and a first release (the workflow has not run).
 - Evidence: the CI jobs "Load, with a worker killed half-way", "Static analysis" and "Deployment",
   and the browser test in which someone adds an access rule without writing JSON.
 

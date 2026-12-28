@@ -1,22 +1,48 @@
 version: 2
+
+# Weekly version updates. "ignore" with "update-types" holds back version updates only: security
+# updates still arrive for everything.
 updates:
   - package-ecosystem: uv
     directory: /
     schedule: { interval: weekly }
     groups:
       python: { patterns: ["*"], update-types: [minor, patch] }
+
   - package-ecosystem: npm
     directory: /apps/workspace-web
     schedule: { interval: weekly }
     groups:
+      vitest: { patterns: ["vitest", "@vitest/*"] } # released together, and only work together
       web: { patterns: ["*"], update-types: [minor, patch] }
-  # toolchains/ is left out on purpose: those versions are part of what the generators produce, so
-  # they change together with a generator version (see CONTRIBUTING.md).
+    ignore:
+      # Generated apps pin these versions too. Change them together with a generator version, as
+      # CONTRIBUTING.md describes; a test fails when only one side changes.
+      - { dependency-name: "@fluentui/react-components", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "@types/react", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "@types/react-dom", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "@vitejs/plugin-react", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "oidc-client-ts", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "react", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "react-dom", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "react-router-dom", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "typescript", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      - { dependency-name: "vite", update-types: ["version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch"] }
+      # Follows the Node version, which is chosen below.
+      - { dependency-name: "@types/node", update-types: ["version-update:semver-major"] }
+
   - package-ecosystem: github-actions
     directory: /
     schedule: { interval: weekly }
     groups:
       actions: { patterns: ["*"] }
+
   - package-ecosystem: docker
     directories: [/deploy/docker, /services/build-runner]
     schedule: { interval: weekly }
+    groups:
+      images: { patterns: ["*"] }
+    ignore:
+      # A new Python or Node line is a decision: the code, CI and the images move together.
+      - { dependency-name: python, update-types: ["version-update:semver-major", "version-update:semver-minor"] }
+      - { dependency-name: node, update-types: ["version-update:semver-major"] }

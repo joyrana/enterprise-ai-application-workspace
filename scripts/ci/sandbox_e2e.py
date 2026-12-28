@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from appspec import load_spec
-from build_runner import build_archive
+from build_runner import SandboxLimits, build_archive
 from codegen_angular import generate_project as generate_angular
 from codegen_angular import toolchain as angular_toolchain
 from codegen_react import generate_project, toolchain
@@ -77,6 +77,7 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--out", type=Path, default=Path("reports/build-runner"))
     parser.add_argument("--image", default="workspace-build-runner:local")
+    parser.add_argument("--runtime", default="", help="container runtime, for example runsc (gVisor)")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     contract = get_contract("fluent2")
@@ -85,9 +86,11 @@ def main() -> int:
     files = dict(generate_project(spec, contract, spec_revision=2).files)
     failures: list[str] = []
 
+    limits = SandboxLimits(runtime=args.runtime)
+
     def build(name: str, project: dict[str, str], tools: dict[str, Any]) -> dict[str, object]:
         archive = write_zip(args.out / f"{name}.zip", project, f"{name}-r2")
-        report = build_archive(archive, args.out / name / "dist", tools, image=args.image)
+        report = build_archive(archive, args.out / name / "dist", tools, image=args.image, limits=limits)
         (args.out / f"{name}.json").write_text(report.to_json() + "\n", encoding="utf-8")
         print(f"::group::{name}: {report.status}\n{report.to_json()}\n::endgroup::")
         return json.loads(report.to_json())

@@ -36,6 +36,9 @@ def run_migrations_online() -> None:
         connection.execute(text("SELECT pg_advisory_lock(hashtext('workspace-migrations'))"))
         # Data migrations must see every tenant's rows (row-level security, ADR-0022).
         connection.execute(text("SELECT set_config('app.tenant_id', '*', false)"))
+        # A migration that waits for a table makes every later query on it wait too. Give up instead:
+        # the job tries again, and people can keep working in between.
+        connection.execute(text("SELECT set_config('lock_timeout', '10s', false)"))
         connection.commit()
         context.configure(connection=connection, target_metadata=target_metadata, compare_type=True)
         with context.begin_transaction():
