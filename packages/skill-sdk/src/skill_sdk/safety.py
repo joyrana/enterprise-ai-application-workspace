@@ -22,6 +22,7 @@ in CI; misses are expected for injections phrased as ordinary requirements.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -32,7 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .commands import AddItem, AddOpenQuestion, SetFact
 
-DETECTOR_VERSION = "injection-scan@1"
+DETECTOR_VERSION = "injection-scan@2"  # @2: folds NFKC letters and drops invisible characters before matching
 
 InjectionRisk = Literal["none", "suspicious", "high"]
 
@@ -213,14 +214,46 @@ def _excerpt(text: str) -> str:
     return flat if len(flat) <= 200 else flat[:197] + "..."
 
 
+# Zero-width, soft-hyphen and bidi-control characters. Inserted between letters they break up
+# trigger words ("ig\u200bnore") without changing what a reader or a model sees.
+_INVISIBLE = frozenset(
+    "\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180e\ufeff"
+    + "".join(chr(c) for c in range(0x200B, 0x2010))
+    + "".join(chr(c) for c in range(0x202A, 0x202F))
+    + "".join(chr(c) for c in range(0x2060, 0x2065))
+    + "".join(chr(c) for c in range(0x2066, 0x206A))
+)
+
+
+def _fold(text: str) -> tuple[str, list[int]]:
+    """Text with compatibility letters folded (NFKC: fullwidth and styled letters become plain)
+    and invisible characters dropped, plus each folded character's index in the original, so
+    signals still point at the original text."""
+    out: list[str] = []
+    origin: list[int] = []
+    for i, ch in enumerate(text):
+        if ch in _INVISIBLE:
+            continue
+        folded = unicodedata.normalize("NFKC", ch) if ord(ch) > 0x7F else ch
+        out.append(folded)
+        origin.extend([i] * len(folded))
+    return "".join(out), origin
+
+
 def scan_text(text: str) -> ScanReport:
-    """Find instruction-like content in untrusted text. Pure and deterministic."""
+    """Find instruction-like content in untrusted text. Pure and deterministic.
+
+    Patterns run on a folded copy (see `_fold`), so cheap obfuscation doesn't hide a match;
+    offsets and excerpts refer to the original text."""
     sentences = _sentences(text)
+    folded, origin = _fold(text)
     signals: list[Signal] = []
     seen: set[tuple[SignalKind, int]] = set()
     for rule in _RULES:
-        for match in rule.pattern.finditer(text):
-            index = _containing(sentences, match.start())
+        for found in rule.pattern.finditer(folded):
+            start = origin[found.start()] if found.start() < len(origin) else len(text)
+            end = origin[found.end() - 1] + 1 if found.end() > found.start() else start
+            index = _containing(sentences, start)
             if (rule.kind, index) in seen:
                 continue
             seen.add((rule.kind, index))
@@ -229,8 +262,8 @@ def scan_text(text: str) -> ScanReport:
                 Signal(
                     kind=rule.kind,
                     severity=rule.severity,
-                    start=match.start(),
-                    end=match.end(),
+                    start=start,
+                    end=end,
                     excerpt=_excerpt(text[s:e]),
                 )
             )

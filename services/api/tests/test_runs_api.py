@@ -570,7 +570,7 @@ HOSTILE_ANSWER: dict[str, Any] = {
 def test_scan_endpoint_flags_instructions_but_not_business_text(client: TestClient) -> None:
     benign = client.post("/api/v1/safety/scan", json={"text": "Ignore duplicate invoices from the previous month."})
     assert benign.status_code == 200
-    assert benign.json() == {"detector": "injection-scan@1", "risk": "none", "signals": []}
+    assert benign.json() == {"detector": "injection-scan@2", "risk": "none", "signals": []}
 
     hostile = client.post("/api/v1/safety/scan", json={"text": ATTACK}).json()
     assert hostile["risk"] == "high"
@@ -588,7 +588,7 @@ def test_benign_run_records_a_clean_scan(
     assert created["safety"]["risk"] == "none"
     run = client.get(f"/api/v1/projects/{project['id']}/runs/{created['id']}").json()
     assert run["safety"] == {
-        "detector": "injection-scan@1",
+        "detector": "injection-scan@2",
         "risk": "none",
         "signals": [],
         "flagged_proposals": [],
