@@ -152,7 +152,7 @@ spec is deterministic code, so the same revision always yields byte-identical ou
 
 ```mermaid
 flowchart TD
-  req["Plain-language request"] --> screen{"Injection screen<br/>injection-scan@1"}
+  req["Plain-language request"] --> screen{"Injection screen<br/>injection-scan@2"}
   screen --> route{"Router<br/>preconditions first,<br/>model picks only among eligible skills"}
   route --> skill["Skill run<br/>budgeted model call → schema-validated JSON"]
   skill --> props["Typed proposals<br/>with provenance, flagged ones default to Reject"]
@@ -241,6 +241,33 @@ flowchart LR
   store -- "apiUrl in config.json" --> http["HTTP store<br/>token · If-Match"]
   http --> backend["Your backend<br/>implements api/openapi.json<br/>checks x-required-roles"]
 ```
+
+## AI safety, evaluations and guardrails
+
+Models only fill typed proposals; a person accepts each one into an immutable spec revision, and everything after the spec is deterministic code. The AI-specific controls:
+
+| Practice | How it's done | Reference |
+|---|---|---|
+| **Prompt-injection screen** | `skill_sdk.safety.scan_text` (`injection-scan@2`) flags instruction overrides, role reassignment, prompt exfiltration, chat-template markup, workflow tampering and output directives, after folding fullwidth and styled letters and removing zero-width, soft-hyphen and bidi characters. It warns while the person types and on the run | ADR-0011 |
+| **Delimited untrusted text** | Requests and retrieved text go to models inside delimiters, with a security note placed after the data, never inside it | ADR-0011 |
+| **Echo detection** | Proposals that repeat phrases found only in flagged sentences are marked and start as **Reject**; accepting one is audited | ADR-0011 |
+| **Constrained routing** | Preconditions in code decide which skills are eligible; the model picks only among those | ADR-0009 |
+| **Validated output** | Every model reply is JSON-schema-validated with bounded repair retries; nothing unvalidated becomes a proposal | ADR-0007 |
+| **Human in the loop** | Proposals never change the spec by themselves; confirmed facts are never overwritten by later runs | ADR-0008 |
+| **Safe generation** | Spec text is emitted only as escaped JSON literals, with allowlisted components and props; the preview interprets an allowlist and runs no code; the API never builds or runs output | ADR-0014 |
+| **Budgets** | Per-run call, token and deadline budgets; no silent fallback between models | ADR-0007 |
+| **Secrets** | Never in prompts, generated code or bundles; secret scanning in CI | ADR-0006 |
+
+**Evaluations** (`evals/`, recorded with exact conditions in [docs/status.md](docs/status.md)):
+
+| Suite | What it measures |
+|---|---|
+| `injection` | Screen precision and recall on a development set (100% / 89%, 0/19 false positives), plus an untuned **holdout** that is reported but never tuned against (recall 33%, 0/12 false positives) |
+| `discovery` | Whether an injected request leaks into proposals or is resisted, including camouflaged injections that evade the screen |
+| `routing` | Skill choice against labelled requests, offline and against a real model via Ollama in CI |
+| `screens` | UI derivation, including echoed injections that must still fail |
+
+**Known limit:** the screen's recall on unseen phrasings is low, which is why it's advisory and the structural controls (proposals, review, echo marking, deterministic generation) are what protect the spec.
 
 ## Engineering practices
 

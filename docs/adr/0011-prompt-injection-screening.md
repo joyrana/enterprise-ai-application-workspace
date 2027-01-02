@@ -25,7 +25,10 @@ Options considered:
 
 - `skill_sdk.safety.scan_text` is a pure function with versioned patterns
   (`injection-scan@1`). It reports signals with offsets and a risk level of `none`,
-  `suspicious` or `high`.
+  `suspicious` or `high`. Since `injection-scan@2` the patterns run on a folded copy
+  (NFKC compatibility letters, invisible characters removed) so zero-width, soft-hyphen,
+  fullwidth and styled-letter disguises don't hide a match; offsets still refer to the
+  original text.
 - **Advisory, not blocking.** The UI warns while the person types and on the run. The run
   still executes. Skills add a security note after the delimited data, outside it.
 - **Echo marking.** After a run, a proposal is marked when it repeats a quoted phrase, or

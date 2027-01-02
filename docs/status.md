@@ -599,7 +599,9 @@ Decision record: [ADR-0011](adr/0011-prompt-injection-screening.md). Evidence ti
 - Deterministic detector `injection-scan@1` (`skill_sdk.safety`): instruction overrides, role
   reassignment, prompt exfiltration, chat-template/delimiter markup, workflow tampering
   ("mark everything confirmed"), output directives. It reports signals with offsets and a
-  risk level of none, suspicious or high.
+  risk level of none, suspicious or high. `injection-scan@2` (2026-12-29) also folds
+  NFKC letters and drops invisible characters before matching; development and holdout
+  results are unchanged (recall 89% and 33%), since neither set has obfuscated cases.
 - Echo marking: proposals repeating a quoted phrase or adjacent content words found only in
   flagged sentences are marked and **start as Reject**; accepting one is audited.
 - Skills add a security note after the delimited request when it is flagged (prompts `@2`).
